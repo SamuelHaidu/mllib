@@ -223,7 +223,7 @@ mllib/
   scripts/        setup_toolchain.sh
   examples/       logreg (smoke test), induction, ngpt_copy, ngpt_arith (benchmark of opt/),
                   llama (reference model, with a PyTorch comparison)
-  bench/          microbenchmarks of single kernels, with the same in PyTorch
+  bench/          microbenchmarks of single kernels, most with the same in PyTorch
   tests/          one executable per area, consumer/ (a project that uses the library)
   opt/            kernel optimization search: tool, plan, history
 ```

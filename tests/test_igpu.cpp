@@ -296,9 +296,11 @@ void ops_match() {
             return 0.0;
         }
     );
-    for (const std::int64_t d : {32, 21}) {  // 21: rows that are not aligned, a partial last thread
-        const Shape       x{3, 9, d};
-        const std::string name = "gated_lru fwd + bwd, width " + std::to_string(d);
+    // 21: rows that are not aligned, a partial last thread. T 300: split into blocks of tokens.
+    for (const auto& [d, T] : {std::pair<std::int64_t, std::int64_t>{32, 9}, {21, 9}, {21, 300}}) {
+        const Shape       x{3, T, d};
+        const std::string name =
+            "gated_lru, width " + std::to_string(d) + ", T " + std::to_string(T);
         same(
             name.c_str(),
             {rnd(x, 191),
@@ -325,9 +327,10 @@ void ops_match() {
             }
         );
     }
-    for (const std::int64_t w : {32, 21}) {
-        const Shape       x{3, 9, 2 * w}, r{3, 9, w};
-        const std::string name = "gated_lru (complex), width " + std::to_string(w);
+    for (const auto& [w, T] : {std::pair<std::int64_t, std::int64_t>{32, 9}, {21, 9}, {21, 300}}) {
+        const Shape       x{3, T, 2 * w}, r{3, T, w};
+        const std::string name =
+            "gated_lru (complex), width " + std::to_string(w) + ", T " + std::to_string(T);
         same(
             name.c_str(),
             {rnd(x, 211),

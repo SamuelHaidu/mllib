@@ -871,19 +871,20 @@ kernel void col_part_sum(global float* A, uint part, uint out, int B, int d) {  
     A[out + ch] += s;
 }
 
-// The gated LRU with a real state (see ops.hpp): one thread per (b, 16 channels) walks along T. Done as
+// The gated LRU with a real state (see ops.hpp): one thread per (b, 16 channels) walks along T, or along
+// one of P blocks of it, starting from `start` [B, P, d] (see the *_ends kernels). Done as
 // separate kernels, the same work reads and writes memory three times as much.
 inline float logistic1(float x) { return 1.0f / (1.0f + exp(-x)); }
 
 ROW_THREAD kernel void gated_lru_fwd(global float* A, uint u, uint pi, uint pr, uint po, uint bi, uint br,
-                                       uint bo, uint nu, uint theta, uint h0, uint h, uint last, uint z, int B, int T,
+                                       uint bo, uint nu, uint theta, uint start, uint h, uint last, uint z, int P, int T,
                                        int d, float c) {
-    const int   id = get_group_id(0), parts = (d + 15) / 16, b = id / parts, e = id % parts * 16;
-    const int   lanes = d - e;
+    const int   parts = (d + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int   e = id % parts * 16, lanes = d - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
     const float k = c * exp(LOAD16(nu + e));
     const float vi = LOAD16(bi + e), vr = LOAD16(br + e), vo = LOAD16(bo + e);
-    float       s = LOAD16(h0 + b * d + e);
-    for (int t = 0; t < T; ++t) {
+    float       s = LOAD16(start + q * d + e);
+    for (int t = t0; t < t1; ++t) {
         const uint  at = (b * T + t) * d + e;
         const float a = exp(-k * logistic1(LOAD16(pr + at) + vr));
         const float v = logistic1(LOAD16(pi + at) + vi) * LOAD16(u + at);
@@ -891,28 +892,29 @@ ROW_THREAD kernel void gated_lru_fwd(global float* A, uint u, uint pi, uint pr, 
         store_lanes(A, h + at, s, lanes);
         store_lanes(A, z + at, s * logistic1(LOAD16(po + at) + vo), lanes);
     }
-    store_lanes(A, last + b * d + e, s, lanes);
+    if (p == P - 1) store_lanes(A, last + b * d + e, s, lanes);
 }
 
 // part [4, B, d]: the gradients of nu, br, bi and bo of each batch (summed by col_part_sum). Reads
 // everything of a step before writing it, so the outputs may overwrite dz, u and the logits.
 ROW_THREAD kernel void gated_lru_bwd(global float* A, uint u, uint pi, uint pr, uint po, uint bi, uint br,
                                        uint bo, uint nu, uint theta, uint h0, uint h, uint dz, uint du, uint dpi,
-                                       uint dpr, uint dpo, uint part, int B, int T, int d, float c) {
-    const int   id = get_group_id(0), parts = (d + 15) / 16, b = id / parts, e = id % parts * 16;
-    const int   lanes = d - e;
+                                       uint dpr, uint dpo, uint part, uint carry, int B, int P, int T, int d, float c) {
+    const int   parts = (d + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int   e = id % parts * 16, lanes = d - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
     const float k = c * exp(LOAD16(nu + e));
     const float vi = LOAD16(bi + e), vr = LOAD16(br + e), vo = LOAD16(bo + e);
-    float       g = 0.0f, a_next = 0.0f, sum_nu = 0.0f, sum_i = 0.0f, sum_r = 0.0f, sum_o = 0.0f;
-    float       ht = LOAD16(h + (b * T + T - 1) * d + e);
-    for (int t = T - 1; t >= 0; --t) {
+    float       back = LOAD16(carry + q * d + e);  // a_{t+1} g_{t+1}
+    float       sum_nu = 0.0f, sum_i = 0.0f, sum_r = 0.0f, sum_o = 0.0f;
+    float       ht = LOAD16(h + (b * T + t1 - 1) * d + e);
+    for (int t = t1 - 1; t >= t0; --t) {
         const uint  at = (b * T + t) * d + e;
         const float prev = t > 0 ? LOAD16(h + at - d) : LOAD16(h0 + b * d + e);
         const float gi = logistic1(LOAD16(pi + at) + vi), gr = logistic1(LOAD16(pr + at) + vr);
         const float go = logistic1(LOAD16(po + at) + vo), y = LOAD16(dz + at), ut = LOAD16(u + at);
         const float a = exp(-k * gr), beta = sqrt(fmax(1.0f - a * a, 1e-12f));
-        g      = mad(a_next, g, go * y);
-        a_next = a;
+        const float g = back + go * y;
+        back = a * g;
         const float da = g * (prev - (a / beta) * gi * ut), dv = beta * g;
         const float di = dv * ut * gi * (1.0f - gi);
         const float dr = -k * a * da * gr * (1.0f - gr);
@@ -927,11 +929,59 @@ ROW_THREAD kernel void gated_lru_bwd(global float* A, uint u, uint pi, uint pr, 
         sum_o += d_o;
         ht = prev;
     }
-    const uint p = part + b * d + e;
-    store_lanes(A, p, sum_nu, lanes);
-    store_lanes(A, p + B * d, sum_r, lanes);
-    store_lanes(A, p + 2 * B * d, sum_i, lanes);
-    store_lanes(A, p + 3 * B * d, sum_o, lanes);
+    const uint to = part + q * d + e, size = B * P * d;
+    store_lanes(A, to, sum_nu, lanes);
+    store_lanes(A, to + size, sum_r, lanes);
+    store_lanes(A, to + 2 * size, sum_i, lanes);
+    store_lanes(A, to + 3 * size, sum_o, lanes);
+}
+
+// Splitting T: with few sequences most of the GPU would be idle. What a block of tokens does to the state
+// is  state -> factor state + end. So every block finds its end (from a zero state) and its factor (the
+// product of its a_t) at the same time, gated_*_starts chains them along the blocks, and the
+// kernels above run all blocks from the right start. The backward is the same from the last block to
+// the first, with the gradient that comes from the next block as the state.
+ROW_THREAD kernel void gated_lru_ends(global float* A, uint u, uint pi, uint pr, uint bi, uint br, uint nu,
+                                      uint theta, uint ends, uint factors, int P, int T, int d, float c) {
+    const int   parts = (d + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int   e = id % parts * 16, lanes = d - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
+    const float rate = -exp(LOAD16(nu + e)), vi = LOAD16(bi + e), vr = LOAD16(br + e);
+    float       s = 0.0f, factor = 1.0f;
+    for (int t = t0; t < t1; ++t) {
+        const uint  at = (b * T + t) * d + e;
+        const float a = exp(c * logistic1(LOAD16(pr + at) + vr) * rate);
+        factor *= a;
+        s = mad(a, s, sqrt(fmax(1.0f - a * a, 0.0f)) * logistic1(LOAD16(pi + at) + vi) * LOAD16(u + at));
+    }
+    store_lanes(A, ends + q * d + e, s, lanes);
+    store_lanes(A, factors + q * d + e, factor, lanes);
+}
+ROW_THREAD kernel void gated_lru_ends_bwd(global float* A, uint pr, uint po, uint br, uint bo, uint nu,
+                                          uint theta, uint dz, uint ends, uint factors, int P, int T, int d, float c) {
+    const int   parts = (d + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int   e = id % parts * 16, lanes = d - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
+    const float rate = -exp(LOAD16(nu + e)), vr = LOAD16(br + e), vo = LOAD16(bo + e);
+    float       back = 0.0f, factor = 1.0f;
+    for (int t = t1 - 1; t >= t0; --t) {
+        const uint  at = (b * T + t) * d + e;
+        const float a = exp(c * logistic1(LOAD16(pr + at) + vr) * rate);
+        factor *= a;
+        back = a * (back + logistic1(LOAD16(po + at) + vo) * LOAD16(dz + at));
+    }
+    store_lanes(A, ends + q * d + e, back, lanes);
+    store_lanes(A, factors + q * d + e, factor, lanes);
+}
+// ends [B, P, d] -> starts, in place: from h0 forward, or from zero backward.
+ROW_THREAD kernel void gated_lru_starts(global float* A, uint ends, uint factors, uint h0, int P, int d,
+                                        int backward) {
+    const int   parts = (d + 15) / 16, b = get_group_id(0) / parts, e = get_group_id(0) % parts * 16;
+    float       s = backward ? 0.0f : LOAD16(h0 + b * d + e);
+    for (int i = 0; i < P; ++i) {
+        const uint  at = (b * P + (backward ? P - 1 - i : i)) * d + e;
+        const float end = LOAD16(ends + at);
+        store_lanes(A, ends + at, s, d - e);
+        s = mad(LOAD16(factors + at), s, end);
+    }
 }
 
 // The same with a complex state. Pairs of 16 channels: the real parts at x, the imaginary parts w
@@ -951,15 +1001,15 @@ inline float2 cexp(float2 x) {
 }
 
 ROW_THREAD kernel void gated_clru_fwd(global float* A, uint u, uint pi, uint pr, uint po, uint bi, uint br,
-                                      uint bo, uint nu, uint theta, uint h0, uint h, uint last, uint z,
-                                      int B, int T, int w, float c) {
-    const int    id = get_group_id(0), parts = (w + 15) / 16, b = id / parts, e = id % parts * 16;
-    const int    lanes = w - e;
+                                      uint bo, uint nu, uint theta, uint start, uint h, uint last, uint z,
+                                      int P, int T, int w, float c) {
+    const int    parts = (w + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int    e = id % parts * 16, lanes = w - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
     const float2 rate = (float2)(-exp(LOAD16(nu + e)), LOAD16(theta + e));  // log lambda
     const float2 vi = load_pair(A, bi + e, w), vo = load_pair(A, bo + e, w);
     const float  vr = LOAD16(br + e);
-    float2       s = load_pair(A, h0 + b * 2 * w + e, w);
-    for (int t = 0; t < T; ++t) {
+    float2       s = load_pair(A, start + q * 2 * w + e, w);
+    for (int t = t0; t < t1; ++t) {
         const uint   row = b * T + t, at = row * 2 * w + e;
         const float2 x = c * logistic1(LOAD16(pr + row * w + e) + vr) * rate;
         const float2 v = logistic2(load_pair(A, pi + at, w) + vi) * load_pair(A, u + at, w);
@@ -967,22 +1017,23 @@ ROW_THREAD kernel void gated_clru_fwd(global float* A, uint u, uint pi, uint pr,
         store_pair(A, h + at, w, s, lanes);
         store_pair(A, z + at, w, s * logistic2(load_pair(A, po + at, w) + vo), lanes);
     }
-    store_pair(A, last + b * 2 * w + e, w, s, lanes);
+    if (p == P - 1) store_pair(A, last + b * 2 * w + e, w, s, lanes);
 }
 
 // part: the gradients of nu, theta, br [B, w] each, then bi and bo [B, 2 w] each.
 ROW_THREAD kernel void gated_clru_bwd(global float* A, uint u, uint pi, uint pr, uint po, uint bi, uint br,
                                       uint bo, uint nu, uint theta, uint h0, uint h, uint dz, uint du,
-                                      uint dpi, uint dpr, uint dpo, uint part, int B, int T, int w, float c) {
-    const int    id = get_group_id(0), parts = (w + 15) / 16, b = id / parts, e = id % parts * 16;
-    const int    lanes = w - e;
+                                      uint dpi, uint dpr, uint dpo, uint part, uint carry, int B, int P, int T, int w, float c) {
+    const int    parts = (w + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int    e = id % parts * 16, lanes = w - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
     const float2 rate = (float2)(-exp(LOAD16(nu + e)), LOAD16(theta + e));
     const float2 vi = load_pair(A, bi + e, w), vo = load_pair(A, bo + e, w);
     const float  vr = LOAD16(br + e);
-    float2       g = 0.0f, a_next = 0.0f, sum_rate = 0.0f, sum_i = 0.0f, sum_o = 0.0f;
+    float2       carried = load_pair(A, carry + q * 2 * w + e, w);  // conj(a_{t+1}) g_{t+1}
+    float2       sum_rate = 0.0f, sum_i = 0.0f, sum_o = 0.0f;
     float        sum_r = 0.0f;
-    float2       ht = load_pair(A, h + (b * T + T - 1) * 2 * w + e, w);
-    for (int t = T - 1; t >= 0; --t) {
+    float2       ht = load_pair(A, h + (b * T + t1 - 1) * 2 * w + e, w);
+    for (int t = t1 - 1; t >= t0; --t) {
         const uint   row = b * T + t, at = row * 2 * w + e, rt = row * w + e;
         const float2 prev = load_pair(A, t > 0 ? h + at - 2 * w : h0 + b * 2 * w + e, w);
         const float2 gi = logistic2(load_pair(A, pi + at, w) + vi), ut = load_pair(A, u + at, w);
@@ -990,8 +1041,8 @@ ROW_THREAD kernel void gated_clru_bwd(global float* A, uint u, uint pi, uint pr,
         const float  gr = logistic1(LOAD16(pr + rt) + vr), clock = c * gr;
         const float2 a = cexp(clock * rate);
         const float  in = sqrt(fmax(-expm1(2.0f * clock * rate.x), 1e-12f));
-        g      = go * y + cmul(conj2(a_next), g);
-        a_next = a;
+        const float2 g = go * y + carried;
+        carried = cmul(conj2(a), g);
         // dL = Re(conj(g) dh): through a = exp(clock rate) and through `in`
         const float2 back = cmul(cmul(conj2(g), prev), a);
         const float2 drate = (float2)(back.x - dot(g, gi * ut) * dot(a, a) / in, -back.y);
@@ -1007,12 +1058,58 @@ ROW_THREAD kernel void gated_clru_bwd(global float* A, uint u, uint pi, uint pr,
         sum_r += dr;
         ht = prev;
     }
-    const uint p = part + b * w + e, pairs = part + 3 * B * w + b * 2 * w + e;
-    store_lanes(A, p, sum_rate.x * rate.x, lanes);
-    store_lanes(A, p + B * w, sum_rate.y, lanes);
-    store_lanes(A, p + 2 * B * w, sum_r, lanes);
+    const uint to = part + q * w + e, size = B * P * w, pairs = part + 3 * size + q * 2 * w + e;
+    store_lanes(A, to, sum_rate.x * rate.x, lanes);
+    store_lanes(A, to + size, sum_rate.y, lanes);
+    store_lanes(A, to + 2 * size, sum_r, lanes);
     store_pair(A, pairs, w, sum_i, lanes);
-    store_pair(A, pairs + 2 * B * w, w, sum_o, lanes);
+    store_pair(A, pairs + 2 * size, w, sum_o, lanes);
+}
+
+ROW_THREAD kernel void gated_clru_ends(global float* A, uint u, uint pi, uint pr, uint bi, uint br, uint nu,
+                                       uint theta, uint ends, uint factors, int P, int T, int w, float c) {
+    const int    parts = (w + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int    e = id % parts * 16, lanes = w - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
+    const float2 rate = (float2)(-exp(LOAD16(nu + e)), LOAD16(theta + e)), vi = load_pair(A, bi + e, w);
+    const float  vr = LOAD16(br + e);
+    float2       s = 0.0f, factor = (float2)(1.0f, 0.0f);
+    for (int t = t0; t < t1; ++t) {
+        const uint   row = b * T + t, at = row * 2 * w + e;
+        const float2 x = c * logistic1(LOAD16(pr + row * w + e) + vr) * rate, a = cexp(x);
+        const float2 v = logistic2(load_pair(A, pi + at, w) + vi) * load_pair(A, u + at, w);
+        factor = cmul(a, factor);
+        s = cmul(a, s) + sqrt(fmax(-expm1(2.0f * x.x), 0.0f)) * v;
+    }
+    store_pair(A, ends + q * 2 * w + e, w, s, lanes);
+    store_pair(A, factors + q * 2 * w + e, w, factor, lanes);
+}
+ROW_THREAD kernel void gated_clru_ends_bwd(global float* A, uint pr, uint po, uint br, uint bo, uint nu,
+                                           uint theta, uint dz, uint ends, uint factors, int P, int T, int w,
+                                           float c) {
+    const int    parts = (w + 15) / 16, id = get_group_id(0), q = id / parts, b = q / P, p = q % P;
+    const int    e = id % parts * 16, lanes = w - e, K = (T + P - 1) / P, t0 = p * K, t1 = min(T, t0 + K);
+    const float2 rate = (float2)(-exp(LOAD16(nu + e)), LOAD16(theta + e)), vo = load_pair(A, bo + e, w);
+    const float  vr = LOAD16(br + e);
+    float2       back = 0.0f, factor = (float2)(1.0f, 0.0f);
+    for (int t = t1 - 1; t >= t0; --t) {
+        const uint   row = b * T + t, at = row * 2 * w + e;
+        const float2 a = conj2(cexp(c * logistic1(LOAD16(pr + row * w + e) + vr) * rate));
+        const float2 dh = logistic2(load_pair(A, po + at, w) + vo) * load_pair(A, dz + at, w);
+        factor = cmul(a, factor);
+        back = cmul(a, back + dh);
+    }
+    store_pair(A, ends + q * 2 * w + e, w, back, lanes);
+    store_pair(A, factors + q * 2 * w + e, w, factor, lanes);
+}
+ROW_THREAD kernel void gated_clru_starts(global float* A, uint ends, uint factors, uint h0, int P, int w, int backward) {
+    const int    parts = (w + 15) / 16, b = get_group_id(0) / parts, e = get_group_id(0) % parts * 16;
+    float2       s = backward ? (float2)(0.0f) : load_pair(A, h0 + b * 2 * w + e, w);
+    for (int i = 0; i < P; ++i) {
+        const uint   at = (b * P + (backward ? P - 1 - i : i)) * 2 * w + e;
+        const float2 end = load_pair(A, ends + at, w);
+        store_pair(A, ends + at, w, s, w - e);
+        s = cmul(load_pair(A, factors + at, w), s) + end;
+    }
 }
 
 // Plain complex LRU: lambda = exp(-exp(nu) + i theta) is fixed per channel.

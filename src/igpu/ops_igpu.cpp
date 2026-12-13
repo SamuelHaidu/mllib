@@ -1016,13 +1016,64 @@ void clru_bwd(
     done();
 }
 
+namespace {
+
+// How many blocks of tokens a gated recurrence works on at the same time. Its threads take 16
+// channels of one sequence, so a few long sequences would leave the GPU idle. Blocks need a first
+// pass to find their starting states, which pays from 4 of them on; more threads than these only
+// fight for the memory. Measured with bench/recurrence.
+int time_blocks(int B, int T, int d, bool cplx) {
+    const int threads = B * ((d + 15) / 16), enough = cplx ? 256 : 512;
+    const int blocks = std::min(enough / threads, T / 32);
+    return blocks >= 4 ? blocks : 1;
+}
+
+}  // namespace
+
 void gated_lru_fwd(
     const ops::GatedLru& x, Tensor& h, Tensor& last, Tensor& z, int B, int T, int d
 ) {
-    const bool cplx = x.theta.defined();
+    const bool          cplx   = x.theta.defined();
+    const std::uint32_t theta  = cplx ? f(x.theta) : 0U;
+    const int           P      = time_blocks(B, T, d, cplx);
+    Tensor              starts = x.h0;
+    if (P > 1) {
+        const std::int64_t n = std::int64_t{B} * P * (cplx ? 2 * d : d);
+        starts               = temp(n);
+        const Tensor factors = temp(n);
+        rt().run(
+            cplx ? "gated_clru_ends" : "gated_lru_ends",
+            channel_threads(B * P, d),
+            16,
+            f(x.u),
+            f(x.i),
+            f(x.r),
+            f(x.bi),
+            f(x.br),
+            f(x.nu),
+            theta,
+            f(starts),
+            f(factors),
+            P,
+            T,
+            d,
+            x.c
+        );
+        rt().run(
+            cplx ? "gated_clru_starts" : "gated_lru_starts",
+            channel_threads(B, d),
+            16,
+            f(starts),
+            f(factors),
+            f(x.h0),
+            P,
+            d,
+            0
+        );
+    }
     rt().run(
         cplx ? "gated_clru_fwd" : "gated_lru_fwd",
-        channel_threads(B, d),
+        channel_threads(B * P, d),
         16,
         f(x.u),
         f(x.i),
@@ -1032,12 +1083,12 @@ void gated_lru_fwd(
         f(x.br),
         f(x.bo),
         f(x.nu),
-        cplx ? f(x.theta) : 0U,
-        f(x.h0),
+        theta,
+        f(starts),
         f(h),
         f(last),
         f(z),
-        B,
+        P,
         T,
         d,
         x.c
@@ -1054,11 +1105,49 @@ void gated_lru_bwd(
     int                  T,
     int                  d
 ) {
-    const bool   cplx = x.theta.defined();
-    const Tensor part = temp(std::int64_t{cplx ? 7 : 4} * B * d);
+    const bool          cplx  = x.theta.defined();
+    const std::uint32_t theta = cplx ? f(x.theta) : 0U;
+    const int           P     = time_blocks(B, T, d, cplx);
+    const std::int64_t  n     = std::int64_t{B} * P * (cplx ? 2 * d : d);
+    const Tensor        part  = temp(std::int64_t{cplx ? 7 : 4} * B * P * d);
+    const Tensor        carry = temp(n);  // the gradient each block gets from the next one
+    if (P > 1) {
+        const Tensor factors = temp(n);
+        rt().run(
+            cplx ? "gated_clru_ends_bwd" : "gated_lru_ends_bwd",
+            channel_threads(B * P, d),
+            16,
+            f(x.r),
+            f(x.o),
+            f(x.br),
+            f(x.bo),
+            f(x.nu),
+            theta,
+            f(dz),
+            f(carry),
+            f(factors),
+            P,
+            T,
+            d,
+            x.c
+        );
+        rt().run(
+            cplx ? "gated_clru_starts" : "gated_lru_starts",
+            channel_threads(B, d),
+            16,
+            f(carry),
+            f(factors),
+            0U,
+            P,
+            d,
+            1
+        );
+    } else {
+        rt().run("fill", g(n), kLocal, f(carry), n32(n), 0.0F);
+    }
     rt().run(
         cplx ? "gated_clru_bwd" : "gated_lru_bwd",
-        channel_threads(B, d),
+        channel_threads(B * P, d),
         16,
         f(x.u),
         f(x.i),
@@ -1068,7 +1157,7 @@ void gated_lru_bwd(
         f(x.br),
         f(x.bo),
         f(x.nu),
-        cplx ? f(x.theta) : 0U,
+        theta,
         f(x.h0),
         f(h),
         f(dz),
@@ -1077,18 +1166,20 @@ void gated_lru_bwd(
         f(grad.r),
         f(grad.o),
         f(part),
+        f(carry),
         B,
+        P,
         T,
         d,
         x.c
     );
-    std::uint32_t from = add_batches(f(part), grad.nu, B);
+    std::uint32_t from = add_batches(f(part), grad.nu, B * P);
     if (cplx) {
-        from = add_batches(from, grad.theta, B);
+        from = add_batches(from, grad.theta, B * P);
     }
-    from = add_batches(from, grad.br, B);
-    from = add_batches(from, grad.bi, B);
-    add_batches(from, grad.bo, B);
+    from = add_batches(from, grad.br, B * P);
+    from = add_batches(from, grad.bi, B * P);
+    add_batches(from, grad.bo, B * P);
     done();
 }
 
