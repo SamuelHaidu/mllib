@@ -1,0 +1,156 @@
+cmake_minimum_required(VERSION 3.25)
+project(mllib VERSION 0.1.0 LANGUAGES CXX)
+
+# One static library, target ml::ml. Works as the top-level project, through add_subdirectory()
+# / FetchContent, or installed (find_package(mllib)). See docs/vendoring.md.
+
+if(PROJECT_IS_TOP_LEVEL)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+endif()
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(ML_NATIVE "Optimize the library for this machine (-march=native)" ON)
+option(ML_IGPU "Build the iGPU backend when the toolchain is found" ON)
+option(ML_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
+option(ML_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
+option(ML_INSTALL "Generate the install rules" ${PROJECT_IS_TOP_LEVEL})
+option(ML_WERROR "Warnings are errors (library, examples, tests)" ${PROJECT_IS_TOP_LEVEL})
+set(ML_SANITIZE "" CACHE STRING "Sanitizers, e.g. address,undefined")
+set(ML_TOOLCHAIN_DIR "${PROJECT_SOURCE_DIR}/.toolchain" CACHE PATH
+  "OpenCL headers and iga64 (scripts/setup_toolchain.sh)")
+
+# Flags of our own targets only: linked PRIVATE, users of ml::ml do not get them.
+add_library(ml_options INTERFACE)
+target_compile_options(ml_options INTERFACE
+  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast
+  -Wnon-virtual-dtor -Woverloaded-virtual -Wimplicit-fallthrough)
+if(ML_WERROR)
+  target_compile_options(ml_options INTERFACE -Werror)
+endif()
+if(ML_NATIVE)
+  target_compile_options(ml_options INTERFACE -march=native)
+endif()
+
+add_library(ml STATIC
+  src/base.cpp
+  src/tensor.cpp
+  src/kernels_cpu.cpp
+  src/ops.cpp
+  src/module.cpp
+  src/layers.cpp
+  src/ngpt.cpp
+  src/recurrent.cpp
+  src/llama.cpp
+  src/moe.cpp
+  src/profile.cpp
+  src/optim.cpp
+  src/data.cpp
+  src/callbacks.cpp
+  src/model.cpp
+  src/io.cpp
+  src/config.cpp
+  src/run.cpp
+  src/igpu/backend.cpp)
+add_library(ml::ml ALIAS ml)
+target_compile_features(ml PUBLIC cxx_std_20)
+set_target_properties(ml PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+target_include_directories(ml
+  PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
+  PRIVATE src)
+target_link_libraries(ml PRIVATE $<BUILD_INTERFACE:ml_options>)
+if(ML_SANITIZE)
+  target_compile_options(ml PUBLIC -fsanitize=${ML_SANITIZE} -fno-omit-frame-pointer)
+  target_link_options(ml PUBLIC -fsanitize=${ML_SANITIZE})
+endif()
+
+# ---- iGPU backend (Intel Iris Xe: OpenCL + hand-written Xe-LP assembly GEMMs) --------------
+# Needs the OpenCL headers and iga64 in ML_TOOLCHAIN_DIR (or installed) and libOpenCL. Without
+# them mllib builds CPU-only. Kernels and assembly are embedded in the library.
+find_program(ML_IGA64 iga64 HINTS ${ML_TOOLCHAIN_DIR} PATH_SUFFIXES igc-tools/usr/bin)
+find_library(ML_OPENCL_LIB NAMES OpenCL libOpenCL.so.1 PATHS /usr/lib/x86_64-linux-gnu)
+find_path(ML_OPENCL_INCLUDE CL/cl.h HINTS ${ML_TOOLCHAIN_DIR} PATH_SUFFIXES opencl-headers)
+set(ML_HAVE_IGPU OFF)
+if(ML_IGPU AND ML_IGA64 AND ML_OPENCL_LIB AND ML_OPENCL_INCLUDE)
+  set(ML_HAVE_IGPU ON)
+  message(STATUS "mllib: iGPU backend ON (iga64 ${ML_IGA64})")
+  add_executable(ml_isagen tools/isagen.cpp)
+  target_compile_features(ml_isagen PRIVATE cxx_std_20)
+  set(isa_dir ${PROJECT_BINARY_DIR}/isa)
+  set(embed_files
+    ${PROJECT_SOURCE_DIR}/kernels/gemm.cl
+    ${PROJECT_SOURCE_DIR}/kernels/ml.cl
+    ${PROJECT_SOURCE_DIR}/kernels/jobs.cl)
+  foreach(k ml_gemm ml_gemm_add ml_gemmt ml_gemmt_merge)
+    add_custom_command(
+      OUTPUT ${isa_dir}/${k}.bin
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${isa_dir}
+      COMMAND $<TARGET_FILE:ml_isagen> ${k} > ${isa_dir}/${k}.iga
+      COMMAND ${ML_IGA64} -p=12p1 -a -Xauto-deps ${isa_dir}/${k}.iga -o ${isa_dir}/${k}.bin
+      DEPENDS ml_isagen
+      COMMENT "ISA ${k}"
+      VERBATIM)
+    list(APPEND embed_files ${isa_dir}/${k}.bin)
+  endforeach()
+  set(embed_cpp ${PROJECT_BINARY_DIR}/embedded.cpp)
+  list(JOIN embed_files "," embed_arg)
+  add_custom_command(
+    OUTPUT ${embed_cpp}
+    COMMAND ${CMAKE_COMMAND} -DOUT=${embed_cpp} -DFILES=${embed_arg}
+            -P ${PROJECT_SOURCE_DIR}/cmake/embed.cmake
+    DEPENDS ${embed_files} cmake/embed.cmake
+    COMMENT "Embedding GPU kernels"
+    VERBATIM)
+  target_sources(ml PRIVATE src/igpu/runtime.cpp src/igpu/ops_igpu.cpp ${embed_cpp})
+  target_include_directories(ml SYSTEM PRIVATE ${ML_OPENCL_INCLUDE})
+  target_compile_definitions(ml PRIVATE ML_HAVE_IGPU)
+  target_link_libraries(ml PRIVATE ${ML_OPENCL_LIB})
+  # Offset arithmetic over uint32 arena offsets and int shapes: implicit conversions allowed.
+  set_source_files_properties(src/igpu/runtime.cpp src/igpu/ops_igpu.cpp PROPERTIES COMPILE_OPTIONS
+    "-Wno-conversion;-Wno-sign-conversion;-Wno-old-style-cast;-Wno-cast-align;-Wno-shorten-64-to-32;-Wno-implicit-int-float-conversion")
+else()
+  message(STATUS "mllib: iGPU backend OFF, CPU only (iga64=${ML_IGA64} OpenCL=${ML_OPENCL_LIB} headers=${ML_OPENCL_INCLUDE}); run scripts/setup_toolchain.sh")
+endif()
+
+# ---- examples, tests (top-level builds) ----------------------------------------------------
+if(ML_BUILD_EXAMPLES)
+  foreach(e logreg induction ngpt_copy ngpt_arith)
+    add_executable(${e} examples/${e}/main.cpp)
+    target_link_libraries(${e} PRIVATE ml::ml ml_options)
+    target_compile_definitions(${e} PRIVATE ML_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
+  endforeach()
+endif()
+
+if(ML_BUILD_TESTS)
+  enable_testing()
+  set(ml_tests test_core test_layers test_model)
+  if(ML_HAVE_IGPU)
+    list(APPEND ml_tests test_igpu)
+  endif()
+  foreach(t ${ml_tests})
+    add_executable(${t} tests/${t}.cpp)
+    target_link_libraries(${t} PRIVATE ml::ml ml_options)
+    target_compile_options(${t} PRIVATE -Wno-sign-conversion -Wno-conversion)  # index-heavy
+    add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${PROJECT_BINARY_DIR})
+  endforeach()
+  if(ML_HAVE_IGPU)
+    set_tests_properties(test_igpu PROPERTIES LABELS igpu)  # not under ASan (OpenCL driver)
+  endif()
+endif()
+
+# ---- install: find_package(mllib) -> ml::ml ------------------------------------------------
+if(ML_INSTALL)
+  include(GNUInstallDirs)
+  include(CMakePackageConfigHelpers)
+  set(ml_cmake_dir ${CMAKE_INSTALL_LIBDIR}/cmake/mllib)
+  install(TARGETS ml EXPORT mllibTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(DIRECTORY include/ml DESTINATION include)
+  install(EXPORT mllibTargets NAMESPACE ml:: DESTINATION ${ml_cmake_dir})
+  configure_package_config_file(cmake/mllibConfig.cmake.in
+    ${PROJECT_BINARY_DIR}/mllibConfig.cmake INSTALL_DESTINATION ${ml_cmake_dir})
+  write_basic_package_version_file(${PROJECT_BINARY_DIR}/mllibConfigVersion.cmake
+    COMPATIBILITY SameMinorVersion)
+  install(FILES ${PROJECT_BINARY_DIR}/mllibConfig.cmake
+    ${PROJECT_BINARY_DIR}/mllibConfigVersion.cmake DESTINATION ${ml_cmake_dir})
+endif()

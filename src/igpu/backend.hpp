@@ -1,0 +1,18 @@
+#pragma once
+// Glue between the core (Storage, Tensor) and the iGPU runtime. Always compiled; without the
+// backend (ML_HAVE_IGPU undefined) every call fails with a clear message.
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ml::igpu {
+
+bool          built();                      // compiled with the OpenCL backend
+bool          available();                  // built, a GPU is present and the kernels exist
+std::uint32_t allocate(std::size_t bytes);  // arena byte offset
+void          release(std::uint32_t off);
+std::byte*    base();  // host pointer of the arena (zero-copy)
+void          sync();  // wait for queued GPU work (host reads / writes call this)
+void          measure_peaks(double& gflops, double& dram_gbs, double& cache_gbs);
+
+}  // namespace ml::igpu

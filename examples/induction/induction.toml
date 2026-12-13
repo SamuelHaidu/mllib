@@ -1,0 +1,36 @@
+# Standard induction benchmark: blocks of random tokens repeated, x1..xn x1..xn ...
+# Loss / acc on the repeats; first_loss on the first copy (= ln vocab without induction).
+#   ./build/release/induction
+#   ./build/release/induction model.window=16       # repeat distance (block) > window
+
+[run]
+dir = "runs/induction"
+seed = 1
+device = "igpu"
+ema = 0.98
+
+[data]
+vocab = 64
+block = 32             # random tokens per block (repeat distance)
+sequence = 128         # tokens per sequence (4 copies of the block)
+
+[model]
+type = "ngpt"          # ngpt | recurrent (RMSNorm + gated LRU + SwiGLU) | sphere_recurrent (sphere weights, SinCos FFN, plain stream)
+ffn = "sincos"         # sphere_recurrent: sincos | swiglu | gelu (nGPT-style: unit weights, L2 output)
+bounded_stream = false  # sphere_recurrent: nGPT stream update with learned alpha (unit stream)
+sincos_out = false     # sphere_recurrent: SinCos on the state read-out (unit-length mixer output)
+simple = false         # pair_recurrent: SinCos input projection, no write / read gates
+complex = true         # recurrent: complex state (decay + rotation) or real (decay only)
+d = 64
+heads = 2
+layers = 2
+ff = 256
+rope_theta = 100.0
+window = 64            # attention window in tokens (0 = whole sequence)
+lru_layers = 0
+
+[train]
+epochs = 10
+steps = 200
+batch = 32
+lr = 2e-3

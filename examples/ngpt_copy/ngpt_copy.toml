@@ -1,0 +1,27 @@
+# nGPT copy task: L random tokens, a separator, then the same L tokens. The loss counts only
+# the copy, which needs attention and positions: chance accuracy is 1 / (vocab - 1).
+#   ./build/release/ngpt_copy run.profile=true train.epochs=1   # profile one epoch
+
+[run]
+dir = "runs/ngpt_copy"
+seed = 1
+device = "cpu"         # cpu or igpu (Intel Iris Xe)
+ema = 0.0              # live metrics: 0 = each step's values, 0.98 = smoothed
+profile = false        # print the kernel roofline + scope tree after training
+
+[data]
+vocab = 16             # token 0 is the separator
+length = 12            # sequence length T = 2 * length
+
+[model]
+d = 128
+heads = 4
+layers = 2
+ff = 512            # 4 x d
+rope_theta = 100.0
+
+[train]
+epochs = 10
+steps = 100            # steps per epoch
+batch = 32
+lr = 3e-3             # constant: nGPT needs no warmup, decay or weight decay

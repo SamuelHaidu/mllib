@@ -1,0 +1,62 @@
+---
+# Readability-first style. Applied by `./check.sh --fix`, enforced by `./check.sh`.
+Language: Cpp
+BasedOnStyle: Google
+Standard: c++20
+IndentWidth: 4
+ColumnLimit: 100
+MaxEmptyLinesToKeep: 1
+
+# Classes: access specifiers flush with `class`, blank line before them.
+AccessModifierOffset: -4
+EmptyLineBeforeAccessModifier: LogicalBlock
+
+# Keep blank lines as written: groups of one-line getters stay compact.
+SeparateDefinitionBlocks: Leave
+
+# Always braces, never one-line control flow.
+InsertBraces: true
+AllowShortBlocksOnASingleLine: Never
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+# Trivial in-class getters may stay on one line.
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortLambdasOnASingleLine: Inline
+
+# When a call or signature does not fit: one argument per line,
+# closing parenthesis on its own line.
+BinPackArguments: false
+BinPackParameters: false
+AlignAfterOpenBracket: BlockIndent
+AllowAllArgumentsOnNextLine: true
+AllowAllParametersOfDeclarationOnNextLine: true
+
+# Long expressions break before operators so each line starts with `&&`, `+`, ...
+BreakBeforeBinaryOperators: NonAssignment
+BreakBeforeTernaryOperators: true
+
+# Line up related declarations, assignments and comments into columns.
+AlignConsecutiveAssignments: Consecutive
+AlignConsecutiveDeclarations: Consecutive
+AlignConsecutiveMacros: Consecutive
+AlignTrailingComments:
+  Kind: Always
+  OverEmptyLines: 0
+SpacesBeforeTrailingComments: 2
+AlignEscapedNewlines: Left
+
+PointerAlignment: Left
+DerivePointerAlignment: false
+PackConstructorInitializers: CurrentLine
+
+# Includes: <standard>, then "pz/...", then local test headers.
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  - Regex: '^<.*>'
+    Priority: 1
+  - Regex: '^"pz/'
+    Priority: 2
+  - Regex: '.*'
+    Priority: 3

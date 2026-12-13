@@ -1,0 +1,1367 @@
+// iGPU op implementations: OpenCL C kernels from kernels/ml.cl and the assembly GEMMs. Offsets
+// passed to OpenCL kernels are in floats (arena byte offset / 4). Everything is queued; values
+// returned to the host (losses, metrics, norms) wait for the queue once.
+
+#include "igpu/ops_igpu.hpp"
+
+#include <cstdint>
+#include <cstring>
+
+#include "igpu/runtime.hpp"
+#include "ml/profile.hpp"
+
+namespace ml::igpu {
+
+namespace {
+
+constexpr std::size_t kLocal = 64;
+
+Runtime& rt() {
+    return Runtime::get();
+}
+
+std::uint32_t f(const Tensor& t) {  // float offset
+    return t.arena_offset() / 4;
+}
+
+int n32(std::int64_t v) {
+    return static_cast<int>(v);
+}
+
+std::size_t g(std::int64_t n) {
+    return static_cast<std::size_t>(n);
+}
+
+// With the profiler on, wait for each op so its recorded time is the GPU time.
+void done() {
+    if (prof::enabled()) {
+        rt().sync();
+    }
+}
+
+Tensor temp(std::int64_t n) {
+    return Tensor::empty({n}, DType::F32, Device::igpu());
+}
+
+// part [2 n] of (value, valid) pairs -> sum of values, number of valid rows.
+std::pair<double, double> sum_pairs(const Tensor& part, std::int64_t n) {
+    const float* p   = part.f32();  // waits for the queue
+    double       sum = 0, count = 0;
+    for (std::int64_t i = 0; i < n; ++i) {
+        sum += p[2 * i];
+        count += p[2 * i + 1];
+    }
+    return {sum, count};
+}
+
+constexpr int kAttLocal = 2048;  // T * dh floats per staged array for the 4-array backward (32 KB)
+constexpr std::size_t kLocalBytes = 65536;  // Iris Xe shared local memory per work-group
+
+// Query rows per tile of the banded kernels: the largest R in {64, 32, 16} whose staged arrays
+// fit in local memory (forward / query backward: 2 R + 2 (R + W - 1) rows of dh floats); 0 = none.
+int band_rows(int dh, int W) {
+    for (const int R : {64, 32, 16}) {
+        const std::size_t rows =
+            (2 * static_cast<std::size_t>(R)) + (2 * static_cast<std::size_t>(R + W - 1));
+        if (rows * static_cast<std::size_t>(dh) * sizeof(float) <= kLocalBytes) {
+            return R;
+        }
+    }
+    return 0;
+}
+LocalBytes rows_local(int rows, int dh) {
+    return LocalBytes{
+        static_cast<std::size_t>(rows) * static_cast<std::size_t>(dh) * sizeof(float)
+    };
+}
+
+LocalBytes att_local(int T, int dh) {
+    return LocalBytes{static_cast<std::size_t>(T) * static_cast<std::size_t>(dh) * sizeof(float)};
+}
+
+std::size_t cols(int n) {  // one 256-wide work-group per column
+    return static_cast<std::size_t>(n) * 256;
+}
+
+std::uint32_t mask_off(const Tensor& mask) {
+    return mask.defined() ? f(mask) : 0U;
+}
+
+}  // namespace
+
+void gemm(
+    const Tensor& a, const Tensor& b, Tensor& c, int m, int n, int k, bool ta, bool tb, bool acc
+) {
+    const Off A = a.arena_offset(), B = b.arena_offset(), C = c.arena_offset();
+    if (!ta && !tb) {
+        rt().gemm(A, k, B, n, C, n, m, n, k, acc);  // assembly when aligned
+    } else if (ta && !tb) {
+        rt().gemmt(A, m, B, n, C, n, /*shared rows*/ k, m, n, acc);  // A stored [k, m]
+    } else if (!ta) {
+        rt().gemm_nt(A, B, C, m, n, k, acc);  // B stored [n, k]
+    } else {
+        rt().gemm_generic(A, 1, m, B, 1, k, C, n, m, n, k, acc ? 1.0F : 0.0F);
+    }
+    done();
+}
+
+void add_row_vector(Tensor& y, const Tensor& v) {
+    const int m = n32(y.shape().outer()), n = n32(y.shape().inner());
+    rt().run("add_row", g(y.numel()), kLocal, f(y), f(v), m, n);
+    done();
+}
+
+void mul_row_vector(Tensor& y, const Tensor& v) {
+    const int m = n32(y.shape().outer()), n = n32(y.shape().inner());
+    rt().run("mul_row", g(y.numel()), kLocal, f(y), f(v), m, n);
+    done();
+}
+
+void col_sums(const Tensor& x, Tensor& out) {
+    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
+    rt().run("col_sums", cols(n), 256, f(x), f(out), m, n);
+    done();
+}
+
+void col_dots(const Tensor& a, const Tensor& b, Tensor& out) {
+    const int m = n32(a.shape().outer()), n = n32(a.shape().inner());
+    rt().run("col_dots", cols(n), 256, f(a), f(b), f(out), m, n);
+    done();
+}
+
+void normalize_rows_fwd(const Tensor& x, Tensor& y, Tensor& inv) {
+    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
+    rt().run("normalize_fwd", g(m), kLocal, f(x), f(y), f(inv), m, n);
+    done();
+}
+
+void normalize_rows_bwd(const Tensor& y, const Tensor& inv, const Tensor& dy, Tensor& dx) {
+    const int m = n32(y.shape().outer()), n = n32(y.shape().inner());
+    rt().run("normalize_bwd", g(m), kLocal, f(y), f(inv), f(dy), f(dx), m, n);
+    done();
+}
+
+void sigmoid_fwd(const Tensor& x, Tensor& y) {
+    rt().run("sigmoid_fwd", g(x.numel()), kLocal, f(x), f(y), n32(x.numel()));
+    done();
+}
+
+void sigmoid_bwd(const Tensor& y, const Tensor& dy, Tensor& dx) {
+    rt().run("sigmoid_bwd", g(y.numel()), kLocal, f(y), f(dy), f(dx), n32(y.numel()));
+    done();
+}
+
+void softplus_fwd(const Tensor& u, Tensor& y) {
+    rt().run("softplus_fwd", g(u.numel()), kLocal, f(u), f(y), n32(u.numel()));
+    done();
+}
+
+void temperature_fwd(
+    const Tensor& c, const Tensor& gn, const Tensor& b, Tensor& u, Tensor& t, int m, int groups
+) {
+    rt().run(
+        "temp_fwd", g(std::int64_t{m} * groups), kLocal, f(c), f(gn), f(b), f(u), f(t), m, groups
+    );
+    done();
+}
+
+void temperature_bwd(
+    const Tensor& c,
+    const Tensor& u,
+    const Tensor& gn,
+    const Tensor& b,
+    const Tensor& dt,
+    Tensor&       dc,
+    Tensor&       dg,
+    Tensor&       db,
+    int           m,
+    int           groups
+) {
+    rt().run(
+        "temp_bwd",
+        cols(groups),
+        256,
+        f(c),
+        f(u),
+        f(gn),
+        f(b),
+        f(dt),
+        f(dc),
+        f(dg),
+        f(db),
+        m,
+        groups
+    );
+    done();
+}
+
+void softplus_bwd(const Tensor& u, const Tensor& dy, Tensor& du) {
+    rt().run("softplus_bwd", g(u.numel()), kLocal, f(u), f(dy), f(du), n32(u.numel()));
+    done();
+}
+
+void sincos_fwd(
+    const Tensor& z,
+    const Tensor& t,
+    const Tensor& kappa,
+    Tensor&       y,
+    int           groups,
+    int           P,
+    int           seq,
+    float         theta
+) {
+    const int m = n32(z.shape().outer());
+    rt().run(
+        "sincos_fwd",
+        static_cast<std::size_t>(m) * static_cast<std::size_t>(groups) * 32,
+        32,
+        f(z),
+        f(t),
+        f(kappa),
+        f(y),
+        m,
+        groups,
+        P,
+        seq,
+        theta
+    );
+    done();
+}
+
+void sincos_bwd(
+    const Tensor& z,
+    const Tensor& t,
+    const Tensor& kappa,
+    const Tensor& y,
+    const Tensor& dy,
+    Tensor&       dz,
+    Tensor&       dt,
+    Tensor&       dkappa,
+    int           groups,
+    int           P
+) {
+    const int m  = n32(z.shape().outer());
+    Tensor    dk = Tensor::empty({m, groups}, DType::F32, Device::igpu());
+    rt().run(
+        "sincos_bwd",
+        static_cast<std::size_t>(m) * static_cast<std::size_t>(groups) * 32,
+        32,
+        f(z),
+        f(t),
+        f(kappa),
+        f(y),
+        f(dy),
+        f(dz),
+        f(dt),
+        f(dk),
+        m,
+        groups,
+        P
+    );
+    rt().run("col_sums", cols(groups), 256, f(dk), f(dkappa), m, groups);
+    done();
+}
+
+void stream_update_fwd(
+    const Tensor& h, const Tensor& y, const Tensor& alpha, Tensor& out, Tensor& inv
+) {
+    const int m = n32(h.shape().outer()), d = n32(h.shape().inner());
+    rt().run(
+        "stream_fwd",
+        static_cast<std::size_t>(m) * 32,
+        32,
+        f(h),
+        f(y),
+        f(alpha),
+        f(out),
+        f(inv),
+        m,
+        d
+    );
+    done();
+}
+
+void stream_update_bwd(
+    const Tensor& h,
+    const Tensor& y,
+    const Tensor& alpha,
+    const Tensor& out,
+    const Tensor& inv,
+    const Tensor& dout,
+    Tensor&       dh,
+    Tensor&       dy,
+    Tensor&       dalpha
+) {
+    const int m = n32(h.shape().outer()), d = n32(h.shape().inner());
+    Tensor    part = Tensor::empty({m, d}, DType::F32, Device::igpu());
+    rt().run(
+        "stream_bwd",
+        static_cast<std::size_t>(m) * 32,
+        32,
+        f(h),
+        f(y),
+        f(alpha),
+        f(out),
+        f(inv),
+        f(dout),
+        f(dh),
+        f(dy),
+        f(part),
+        m,
+        d
+    );
+    rt().run("col_sums", cols(d), 256, f(part), f(dalpha), m, d);
+    done();
+}
+
+void attention_fwd(
+    const Tensor& q,
+    const Tensor& k,
+    const Tensor& v,
+    const Tensor& tau,
+    Tensor&       o,
+    Tensor&       probs,
+    int           B,
+    int           T,
+    int           H,
+    int           dh,
+    int           W
+) {
+    if (W > 0 && band_rows(dh, W) > 0) {
+        const int R     = band_rows(dh, W);
+        const int tiles = (T + R - 1) / R;
+        rt().run(
+            "attn_band_fwd_wg",
+            static_cast<std::size_t>(B) * static_cast<std::size_t>(H)
+                * static_cast<std::size_t>(tiles) * 64,
+            64,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(o),
+            f(probs),
+            B,
+            T,
+            H,
+            dh,
+            W,
+            R,
+            rows_local(R, dh),
+            rows_local(R + W - 1, dh),
+            rows_local(R + W - 1, dh)
+        );
+        done();
+        return;
+    }
+    if (W > 0) {
+        rt().run(
+            "attn_band_fwd",
+            g(std::int64_t{B} * H * T),
+            kLocal,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(o),
+            f(probs),
+            B,
+            T,
+            H,
+            dh,
+            W
+        );
+        done();
+        return;
+    }
+    if (3 * static_cast<std::size_t>(T) * static_cast<std::size_t>(dh) * sizeof(float)
+        <= kLocalBytes) {
+        rt().run(
+            "attn_fwd_wg",
+            static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
+            64,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(o),
+            f(probs),
+            B,
+            T,
+            H,
+            dh,
+            W,
+            att_local(T, dh),
+            att_local(T, dh),
+            att_local(T, dh)
+        );
+        done();
+        return;
+    }
+    rt().run(
+        "attn_fwd",
+        g(std::int64_t{B} * H * T),
+        kLocal,
+        f(q),
+        f(k),
+        f(v),
+        f(tau),
+        f(o),
+        f(probs),
+        B,
+        T,
+        H,
+        dh,
+        W
+    );
+    done();
+}
+
+void attention_bwd(
+    const Tensor& q,
+    const Tensor& k,
+    const Tensor& v,
+    const Tensor& tau,
+    const Tensor& probs,
+    const Tensor& d_o,
+    Tensor&       dq,
+    Tensor&       dk,
+    Tensor&       dv,
+    Tensor&       dtau,
+    int           B,
+    int           T,
+    int           H,
+    int           dh,
+    int           W
+) {
+    const std::int64_t rows = std::int64_t{B} * H * T;
+    if (W > 0 && band_rows(dh, W) > 0) {
+        const int         R     = band_rows(dh, W);
+        const int         tiles = (T + R - 1) / R;
+        const std::size_t wgs   = static_cast<std::size_t>(B) * static_cast<std::size_t>(H)
+                                * static_cast<std::size_t>(tiles) * 64;
+        Tensor ds  = temp(rows * W);
+        Tensor qkb = temp(rows * W);
+        Tensor dtp = temp(rows);
+        rt().run(
+            "attn_band_bwd_q_wg",
+            wgs,
+            64,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(probs),
+            f(d_o),
+            f(dq),
+            f(ds),
+            f(dtp),
+            f(qkb),
+            B,
+            T,
+            H,
+            dh,
+            W,
+            R,
+            rows_local(R, dh),
+            rows_local(R, dh),
+            rows_local(R + W - 1, dh),
+            rows_local(R + W - 1, dh)
+        );
+        rt().run(
+            "attn_band_bwd_kv_wg",
+            wgs,
+            64,
+            f(q),
+            f(tau),
+            f(probs),
+            f(d_o),
+            f(ds),
+            f(dk),
+            f(dv),
+            B,
+            T,
+            H,
+            dh,
+            W,
+            R,
+            rows_local(R + W - 1, dh),
+            rows_local(R + W - 1, dh)
+        );
+        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        done();
+        return;
+    }
+    if (W > 0) {
+        Tensor ds  = temp(rows * W);
+        Tensor dtp = temp(rows);
+        rt().run(
+            "attn_band_bwd_q",
+            g(rows),
+            kLocal,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(probs),
+            f(d_o),
+            f(dq),
+            f(ds),
+            f(dtp),
+            B,
+            T,
+            H,
+            dh,
+            W
+        );
+        rt().run(
+            "attn_band_bwd_kv",
+            g(rows),
+            kLocal,
+            f(q),
+            f(tau),
+            f(probs),
+            f(d_o),
+            f(ds),
+            f(dk),
+            f(dv),
+            B,
+            T,
+            H,
+            dh,
+            W
+        );
+        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        done();
+        return;
+    }
+    Tensor ds  = temp(rows * T);
+    Tensor dtp = temp(rows);
+    if (T * dh <= kAttLocal && T * T <= kAttLocal) {
+        rt().run(
+            "attn_bwd_wg",
+            static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
+            64,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(probs),
+            f(d_o),
+            f(dq),
+            f(dk),
+            f(dv),
+            f(ds),
+            f(dtp),
+            B,
+            T,
+            H,
+            dh,
+            W,
+            att_local(T, dh),
+            att_local(T, dh),
+            att_local(T, dh),
+            att_local(T, dh),
+            LocalBytes{static_cast<std::size_t>(T) * static_cast<std::size_t>(T) * sizeof(float)}
+        );
+        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        done();
+        return;
+    }
+    if (3 * static_cast<std::size_t>(T) * static_cast<std::size_t>(dh) * sizeof(float)
+        <= kLocalBytes) {  // long sequences: q, k, v local; do and q.k from global memory
+        Tensor qkb = temp(rows * T);
+        rt().run(
+            "attn_bwd_wg_big",
+            static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
+            64,
+            f(q),
+            f(k),
+            f(v),
+            f(tau),
+            f(probs),
+            f(d_o),
+            f(dq),
+            f(dk),
+            f(dv),
+            f(ds),
+            f(dtp),
+            f(qkb),
+            B,
+            T,
+            H,
+            dh,
+            W,
+            att_local(T, dh),
+            att_local(T, dh),
+            att_local(T, dh)
+        );
+        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        done();
+        return;
+    }
+    rt().run(
+        "attn_bwd_q",
+        g(rows),
+        kLocal,
+        f(q),
+        f(k),
+        f(v),
+        f(tau),
+        f(probs),
+        f(d_o),
+        f(dq),
+        f(ds),
+        f(dtp),
+        B,
+        T,
+        H,
+        dh,
+        W
+    );
+    rt().run(
+        "attn_bwd_kv",
+        g(rows),
+        kLocal,
+        f(q),
+        f(tau),
+        f(probs),
+        f(d_o),
+        f(ds),
+        f(dk),
+        f(dv),
+        B,
+        T,
+        H,
+        dh,
+        W
+    );
+    rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+    done();
+}
+
+void mul(const Tensor& a, const Tensor& b, Tensor& y) {
+    rt().run("mul_ew", g(a.numel()), kLocal, f(a), f(b), f(y), n32(a.numel()));
+    done();
+}
+
+void rglru_fwd(
+    const Tensor& v,
+    const Tensor& r,
+    const Tensor& nu,
+    const Tensor& h0,
+    Tensor&       h,
+    Tensor&       last,
+    int           B,
+    int           T,
+    int           d,
+    float         c
+) {
+    rt().run(
+        "rglru_fwd",
+        g(std::int64_t{B} * d),
+        kLocal,
+        f(v),
+        f(r),
+        f(nu),
+        f(h0),
+        f(h),
+        f(last),
+        B,
+        T,
+        d,
+        c
+    );
+    done();
+}
+
+void rglru_bwd(
+    const Tensor& v,
+    const Tensor& r,
+    const Tensor& nu,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dv,
+    Tensor&       dr,
+    Tensor&       dnu,
+    int           B,
+    int           T,
+    int           d,
+    float         c
+) {
+    Tensor part = temp(std::int64_t{B} * d);
+    rt().run(
+        "rglru_bwd",
+        g(std::int64_t{B} * d),
+        kLocal,
+        f(v),
+        f(r),
+        f(nu),
+        f(h0),
+        f(h),
+        f(dh),
+        f(dv),
+        f(dr),
+        f(part),
+        B,
+        T,
+        d,
+        c
+    );
+    rt().run("col_part_sum", g(d), kLocal, f(part), f(dnu), B, d);
+    done();
+}
+
+void crglru_fwd(
+    const Tensor& v,
+    const Tensor& r,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    Tensor&       h,
+    Tensor&       last,
+    int           B,
+    int           T,
+    int           w,
+    float         c
+) {
+    rt().run(
+        "crglru_fwd",
+        g(std::int64_t{B} * w),
+        kLocal,
+        f(v),
+        f(r),
+        f(nu),
+        f(theta),
+        f(h0),
+        f(h),
+        f(last),
+        B,
+        T,
+        w,
+        c
+    );
+    done();
+}
+
+void crglru_bwd(
+    const Tensor& v,
+    const Tensor& r,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dv,
+    Tensor&       dr,
+    Tensor&       dnu,
+    Tensor&       dtheta,
+    int           B,
+    int           T,
+    int           w,
+    float         c
+) {
+    Tensor part = temp(std::int64_t{2} * B * w);  // [B, w] d/d nu, then [B, w] d/d theta
+    rt().run(
+        "crglru_bwd",
+        g(std::int64_t{B} * w),
+        kLocal,
+        f(v),
+        f(r),
+        f(nu),
+        f(theta),
+        f(h0),
+        f(h),
+        f(dh),
+        f(dv),
+        f(dr),
+        f(part),
+        B,
+        T,
+        w,
+        c
+    );
+    rt().run("col_part_sum", g(w), kLocal, f(part), f(dnu), B, w);
+    rt().run(
+        "col_part_sum", g(w), kLocal, f(part) + static_cast<std::uint32_t>(B * w), f(dtheta), B, w
+    );
+    done();
+}
+
+void rmsnorm_fwd(const Tensor& x, const Tensor& w, Tensor& y, Tensor& inv, float eps) {
+    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
+    rt().run("rmsnorm_fwd", g(m), kLocal, f(x), f(w), f(y), f(inv), m, n, eps);
+    done();
+}
+
+void rmsnorm_bwd(
+    const Tensor& x, const Tensor& w, const Tensor& inv, const Tensor& dy, Tensor& dx, Tensor& dw
+) {
+    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
+    Tensor    part = temp(x.numel());  // dy x inv, summed over rows into dw
+    rt().run("rmsnorm_bwd", g(m), kLocal, f(x), f(w), f(inv), f(dy), f(dx), f(part), m, n);
+    rt().run("col_sums", cols(n), 256, f(part), f(dw), m, n);
+    done();
+}
+
+std::size_t groups256(std::int64_t n) {  // global size: whole 256-wide groups covering n
+    return static_cast<std::size_t>((n + 255) / 256) * 256;
+}
+
+void muon_momentum(
+    const Tensor& g, Tensor& m, Tensor& u, Tensor& part, int rows, int cols, bool trans, float beta
+) {
+    rt().run(
+        "muon_momentum",
+        groups256(g.numel()),
+        256,
+        f(g),
+        f(m),
+        f(u),
+        f(part),
+        rows,
+        cols,
+        trans ? 1 : 0,
+        beta
+    );
+    done();
+}
+
+void muon_normalize(Tensor& x, const Tensor& part, float eps) {
+    rt().run(
+        "muon_normalize",
+        groups256(x.numel()),
+        256,
+        f(x),
+        f(part),
+        n32(part.numel()),
+        n32(x.numel()),
+        eps
+    );
+    done();
+}
+
+void lincomb(const Tensor& x, const Tensor& y, Tensor& out, float a, float b) {
+    rt().run("lincomb", g(x.numel()), kLocal, f(x), f(y), f(out), n32(x.numel()), a, b);
+    done();
+}
+
+void muon_update(
+    Tensor& w, Tensor& gr, const Tensor& o, int rows, int cols, bool trans, float lr, float keep
+) {
+    rt().run(
+        "muon_update", g(w.numel()), kLocal, f(w), f(gr), f(o), rows, cols, trans ? 1 : 0, lr, keep
+    );
+    done();
+}
+
+// One launch for every problem: 64 x 64 output tiles, a 16 x 16 work-group computing 4 x 4 each.
+// Descriptors (14 words per problem) are uploaded once.
+void gemm_batched(ops::GemmBatch& gb, const std::vector<cpu::GemmProblem>& probs) {
+    if (!gb.table.defined()) {
+        std::vector<std::uint32_t> d;
+        for (std::size_t i = 0; i < probs.size(); ++i) {
+            const auto&                 p  = probs[i];
+            const ops::GemmBatch::Item& it = gb.items[i];
+            float                       al = p.alpha, be = p.beta;
+            std::uint32_t               ab = 0, bb = 0;
+            std::memcpy(&ab, &al, 4);
+            std::memcpy(&bb, &be, 4);
+            d.insert(
+                d.end(),
+                {f(*it.a),
+                 static_cast<std::uint32_t>(p.ars),
+                 static_cast<std::uint32_t>(p.acs),
+                 f(*it.b),
+                 static_cast<std::uint32_t>(p.brs),
+                 static_cast<std::uint32_t>(p.bcs),
+                 f(*it.c),
+                 static_cast<std::uint32_t>(p.crs),
+                 it.e != nullptr ? f(*it.e) : 0U,
+                 static_cast<std::uint32_t>(p.m),
+                 static_cast<std::uint32_t>(p.n),
+                 static_cast<std::uint32_t>(p.k),
+                 ab,
+                 bb}
+            );
+        }
+        Tensor host =
+            Tensor::empty({static_cast<std::int64_t>(d.size())}, DType::I32, Device::cpu());
+        std::memcpy(host.i32(), d.data(), d.size() * sizeof(std::uint32_t));
+        gb.table = host.to(Device::igpu());
+    }
+    const int tiles_m = (gb.max_m + 63) / 64, tiles_n = (gb.max_n + 63) / 64;
+    rt().run2(
+        "gemm_batched",
+        static_cast<std::size_t>(tiles_n) * 16,
+        static_cast<std::size_t>(tiles_m) * 16 * probs.size(),
+        16,
+        16,
+        f(gb.table),
+        tiles_m
+    );
+    done();
+}
+
+void cglru_fwd(const Tensor& p, const Tensor& h0, Tensor& h, Tensor& last, int B, int T, int w) {
+    rt().run("cglru_fwd", g(std::int64_t{B} * w), kLocal, f(p), f(h0), f(h), f(last), B, T, w);
+    done();
+}
+
+void cglru_bwd(
+    const Tensor& p,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dp,
+    int           B,
+    int           T,
+    int           w
+) {
+    rt().run("cglru_bwd", g(std::int64_t{B} * w), kLocal, f(p), f(h0), f(h), f(dh), f(dp), B, T, w);
+    done();
+}
+
+void concat_cols(const Tensor& a, const Tensor& b, Tensor& y) {
+    const int m = n32(a.shape().outer()), na = n32(a.shape().inner()), nb = n32(b.shape().inner());
+    rt().run("concat_cols", g(y.numel()), kLocal, f(a), f(b), f(y), m, na, nb);
+    done();
+}
+
+void split_cols(const Tensor& y, Tensor& a, Tensor& b) {
+    const int m = n32(a.shape().outer()), na = n32(a.shape().inner()), nb = n32(b.shape().inner());
+    rt().run("split_cols", g(y.numel()), kLocal, f(y), f(a), f(b), m, na, nb);
+    done();
+}
+
+void pair_mul_fwd(const Tensor& x, const Tensor& gate, Tensor& y) {
+    const int m = n32(x.shape().outer()), w = n32(gate.shape().inner());
+    rt().run("pair_mul_fwd", g(std::int64_t{m} * w), kLocal, f(x), f(gate), f(y), m, w);
+    done();
+}
+
+void pair_mul_bwd(const Tensor& x, const Tensor& gate, const Tensor& dy, Tensor& dx, Tensor& dg) {
+    const int m = n32(x.shape().outer()), w = n32(gate.shape().inner());
+    rt().run(
+        "pair_mul_bwd", g(std::int64_t{m} * w), kLocal, f(x), f(gate), f(dy), f(dx), f(dg), m, w
+    );
+    done();
+}
+
+void rope(
+    const Tensor& x, Tensor& y, int rows, int T, int H, int dh, float theta, float sign, int offset
+) {
+    const std::int64_t n = static_cast<std::int64_t>(rows) * H * (dh / 2);
+    rt().run("rope", g(n), kLocal, f(x), f(y), rows, T, H, dh, theta, sign, offset);
+    done();
+}
+
+void cache_write(const Tensor& x, Tensor& cache, int B, int Tmax, int d, int t) {
+    rt().run("cache_write", g(x.numel()), kLocal, f(x), f(cache), B, Tmax, d, t);
+    done();
+}
+
+// One 32-lane work-group per (row, head): lanes over the dh entries, keys looped.
+void attend_one(
+    const Tensor& q,
+    const Tensor& kc,
+    const Tensor& vc,
+    const Tensor& scale,
+    Tensor&       o,
+    int           B,
+    int           Tmax,
+    int           H,
+    int           dh,
+    int           t,
+    int           window
+) {
+    rt().run(
+        "attend_one",
+        static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 32,
+        32,
+        f(q),
+        f(kc),
+        f(vc),
+        f(scale),
+        f(o),
+        B,
+        Tmax,
+        H,
+        dh,
+        t,
+        window
+    );
+    done();
+}
+
+void scale_rows(const Tensor& x, const Tensor& gate, Tensor& y, bool accumulate) {
+    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
+    rt().run("scale_rows", g(x.numel()), kLocal, f(x), f(gate), f(y), m, n, accumulate ? 1 : 0);
+    done();
+}
+
+void row_dots(const Tensor& a, const Tensor& b, Tensor& out) {
+    const int m = n32(a.shape().outer()), n = n32(a.shape().inner());
+    rt().run("row_dots", g(m), kLocal, f(a), f(b), f(out), m, n);
+    done();
+}
+
+void gelu_fwd(const Tensor& x, Tensor& y) {
+    rt().run("gelu_fwd", g(x.numel()), kLocal, f(x), f(y), n32(x.numel()));
+    done();
+}
+
+void gelu_bwd(const Tensor& x, const Tensor& dy, Tensor& dx) {
+    rt().run("gelu_bwd", g(x.numel()), kLocal, f(x), f(dy), f(dx), n32(x.numel()));
+    done();
+}
+
+void swiglu_fwd(const Tensor& z, Tensor& y) {
+    const int m = n32(y.shape().outer()), fw = n32(y.shape().inner());
+    rt().run("swiglu_fwd", g(y.numel()), kLocal, f(z), f(y), m, fw);
+    done();
+}
+
+void swiglu_bwd(const Tensor& z, const Tensor& dy, Tensor& dz) {
+    const int m = n32(dy.shape().outer()), fw = n32(dy.shape().inner());
+    rt().run("swiglu_bwd", g(dy.numel()), kLocal, f(z), f(dy), f(dz), m, fw);
+    done();
+}
+
+void lru_fwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& h0,
+    Tensor&       h,
+    Tensor&       last,
+    int           B,
+    int           T,
+    int           d
+) {
+    rt().run("lru_fwd", g(std::int64_t{B} * d), kLocal, f(x), f(nu), f(h0), f(h), f(last), B, T, d);
+    done();
+}
+
+void lru_bwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dx,
+    Tensor&       dnu,
+    int           B,
+    int           T,
+    int           d
+) {
+    Tensor part = temp(std::int64_t{B} * d);
+    rt().run(
+        "lru_bwd",
+        g(std::int64_t{B} * d),
+        kLocal,
+        f(x),
+        f(nu),
+        f(h0),
+        f(h),
+        f(dh),
+        f(dx),
+        f(part),
+        B,
+        T,
+        d
+    );
+    rt().run("lru_dnu", g(d), kLocal, f(nu), f(part), f(dnu), B, d);
+    done();
+}
+
+void embedding_fwd(const Tensor& ids, const Tensor& w, Tensor& y, int n, int d, int vocab) {
+    rt().run("embed_fwd", g(std::int64_t{n} * d), kLocal, f(ids), f(w), f(y), n, d, vocab);
+    done();
+}
+
+void embedding_bwd(const Tensor& ids, const Tensor& dy, Tensor& dw, int n, int d, int vocab) {
+    rt().run("embed_bwd", g(std::int64_t{vocab} * d), kLocal, f(ids), f(dy), f(dw), n, d, vocab);
+    done();
+}
+
+float bce(const Tensor& p, const Tensor& t, const Tensor& mask, Tensor& dp, float weight) {
+    const int n    = n32(p.numel());
+    Tensor    part = temp(2 * std::int64_t{n});
+    rt().run(
+        "bce", g(n), kLocal, f(p), f(t), mask_off(mask), mask.defined() ? 1 : 0, f(dp), f(part), n
+    );
+    const auto [sum, count] = sum_pairs(part, n);
+    scale(dp, count > 0 ? static_cast<float>(weight / count) : 0.0F);
+    return count > 0 ? static_cast<float>(sum / count) : 0.0F;
+}
+
+float binary_accuracy(const Tensor& p, const Tensor& t, const Tensor& mask) {
+    const int n    = n32(p.numel());
+    Tensor    part = temp(2 * std::int64_t{n});
+    rt().run(
+        "bin_acc", g(n), kLocal, f(p), f(t), mask_off(mask), mask.defined() ? 1 : 0, f(part), n
+    );
+    const auto [hit, count] = sum_pairs(part, n);
+    return count > 0 ? static_cast<float>(hit / count) : 0.0F;
+}
+
+float softmax_xent(
+    const Tensor& logits,
+    const Tensor& target,
+    const Tensor& mask,
+    Tensor&       dl,
+    int           m,
+    int           V,
+    float         weight
+) {
+    Tensor part = temp(2 * std::int64_t{m});
+    rt().run(
+        "xent",
+        g(m),
+        kLocal,
+        f(logits),
+        f(target),
+        mask_off(mask),
+        mask.defined() ? 1 : 0,
+        f(dl),
+        f(part),
+        m,
+        V
+    );
+    const auto [sum, count] = sum_pairs(part, m);
+    scale(dl, count > 0 ? static_cast<float>(weight / count) : 0.0F);
+    return count > 0 ? static_cast<float>(sum / count) : 0.0F;
+}
+
+float token_accuracy(const Tensor& logits, const Tensor& target, const Tensor& mask, int m, int V) {
+    Tensor part = temp(2 * std::int64_t{m});
+    rt().run(
+        "token_acc",
+        g(m),
+        kLocal,
+        f(logits),
+        f(target),
+        mask_off(mask),
+        mask.defined() ? 1 : 0,
+        f(part),
+        m,
+        V
+    );
+    const auto [hit, count] = sum_pairs(part, m);
+    return count > 0 ? static_cast<float>(hit / count) : 0.0F;
+}
+
+float sequence_accuracy(
+    const Tensor& logits, const Tensor& target, const Tensor& mask, int B, int T, int V
+) {
+    Tensor part = temp(2 * std::int64_t{B});
+    rt().run(
+        "seq_acc",
+        g(B),
+        kLocal,
+        f(logits),
+        f(target),
+        mask_off(mask),
+        mask.defined() ? 1 : 0,
+        f(part),
+        B,
+        T,
+        V
+    );
+    const auto [hit, count] = sum_pairs(part, B);
+    return count > 0 ? static_cast<float>(hit / count) : 0.0F;
+}
+
+void fill(Tensor& x, float v) {
+    rt().run("fill", g(x.numel()), kLocal, f(x), n32(x.numel()), v);
+    done();
+}
+
+void copy(const Tensor& src, Tensor& dst) {
+    const auto words = static_cast<std::int64_t>(src.bytes() / 4);
+    rt().run("copy_f", g(words), kLocal, f(src), f(dst), n32(words));
+    done();
+}
+
+void scale(Tensor& x, float a) {
+    rt().run("scale", g(x.numel()), kLocal, f(x), n32(x.numel()), a);
+    done();
+}
+
+void scale_by(Tensor& x, const Tensor& s) {
+    rt().run("scale_by", g(x.numel()), kLocal, f(x), n32(x.numel()), f(s));
+    done();
+}
+
+void axpy(const Tensor& x, Tensor& y, float a) {
+    rt().run("axpy", g(x.numel()), kLocal, f(x), f(y), n32(x.numel()), a);
+    done();
+}
+
+void dot_acc(const Tensor& x, const Tensor& y, Tensor& out) {
+    constexpr int kGroups = 64;  // 64 work-groups of 256: partials, then one reduction
+    Tensor        part    = temp(kGroups);
+    rt().run("dot_part", g(kGroups * 256), 256, f(x), f(y), n32(x.numel()), f(part));
+    rt().run("reduce_into", 1, 1, f(part), kGroups, f(out));
+    done();
+}
+
+void sum_squares_acc(const std::vector<const Tensor*>& xs, Tensor& out) {
+    // Descriptor table of (offset, length) pairs, rebuilt only when the tensor set changes.
+    static std::vector<std::uint32_t> key;
+    static Tensor                     table, part;
+    std::vector<std::uint32_t>        now;
+    now.reserve(xs.size() * 2);
+    for (const Tensor* x : xs) {
+        now.push_back(f(*x));
+        now.push_back(static_cast<std::uint32_t>(x->numel()));
+    }
+    if (now != key) {
+        Tensor host =
+            Tensor::empty({static_cast<std::int64_t>(now.size())}, DType::I32, Device::cpu());
+        std::memcpy(host.i32(), now.data(), now.size() * sizeof(std::uint32_t));
+        table = host.to(Device::igpu());
+        part  = temp(static_cast<std::int64_t>(xs.size()));
+        key   = now;
+    }
+    const int count = static_cast<int>(xs.size());
+    rt().run("sumsq_multi", static_cast<std::size_t>(count) * 256, 256, f(table), f(part));
+    rt().run("reduce_into", 1, 1, f(part), count, f(out));
+    done();
+}
+
+void adam_multi(const std::vector<ops::AdamItem>& items, const cpu::AdamArgs& a) {
+    // Table of (w, g, m, v, n, decay) per parameter, rebuilt only when the set changes.
+    static std::vector<std::uint32_t> key;
+    static Tensor                     table;
+    std::vector<std::uint32_t>        now;
+    now.reserve(items.size() * 6);
+    for (const ops::AdamItem& it : items) {
+        now.insert(
+            now.end(),
+            {f(*it.w),
+             f(*it.g),
+             f(*it.m),
+             f(*it.v),
+             static_cast<std::uint32_t>(it.w->numel()),
+             it.decay ? 1U : 0U}
+        );
+    }
+    if (now != key) {
+        Tensor host =
+            Tensor::empty({static_cast<std::int64_t>(now.size())}, DType::I32, Device::cpu());
+        std::memcpy(host.i32(), now.data(), now.size() * sizeof(std::uint32_t));
+        table = host.to(Device::igpu());
+        key   = now;
+    }
+    rt().run(
+        "adam_multi",
+        items.size() * 64,
+        64,
+        f(table),
+        a.lr,
+        a.beta1,
+        a.beta2,
+        a.eps,
+        a.weight_decay,
+        a.bias1,
+        a.bias2
+    );
+    done();
+}
+
+double dot(const Tensor& x, const Tensor& y) {
+    Tensor out = Tensor::zeros({1}, DType::F32, Device::igpu());
+    dot_acc(x, y, out);
+    return out.f32()[0];
+}
+
+void adam_step(Tensor& w, const Tensor& gr, Tensor& m, Tensor& v, const cpu::AdamArgs& a) {
+    rt().run(
+        "adam",
+        g(w.numel()),
+        kLocal,
+        f(w),
+        f(gr),
+        f(m),
+        f(v),
+        n32(w.numel()),
+        a.lr,
+        a.beta1,
+        a.beta2,
+        a.eps,
+        a.weight_decay,
+        a.bias1,
+        a.bias2
+    );
+    done();
+}
+
+void sphere_project(const Tensor& w, Tensor& gr, int rows, int cols, bool by_cols) {
+    rt().run(
+        "sphere_project", g(by_cols ? cols : rows), kLocal, f(w), f(gr), rows, cols, by_cols ? 1 : 0
+    );
+    done();
+}
+
+void sphere_normalize(Tensor& w, int rows, int cols, bool by_cols) {
+    rt().run(
+        "sphere_normalize", g(by_cols ? cols : rows), kLocal, f(w), rows, cols, by_cols ? 1 : 0
+    );
+    done();
+}
+
+void sphere_adam(
+    Tensor&              w,
+    Tensor&              gr,
+    Tensor&              m,
+    Tensor&              v,
+    const cpu::AdamArgs& a,
+    int                  rows,
+    int                  cols,
+    bool                 by_cols
+) {
+    if (by_cols) {
+        rt().run2(
+            "sphere_adam_cols",
+            static_cast<std::size_t>((cols + 31) / 32 * 32),
+            8,
+            32,
+            8,
+            f(w),
+            f(gr),
+            f(m),
+            f(v),
+            rows,
+            cols,
+            a.lr,
+            a.beta1,
+            a.beta2,
+            a.eps,
+            a.bias1,
+            a.bias2
+        );
+    } else {
+        rt().run(
+            "sphere_adam_rows",
+            static_cast<std::size_t>(rows) * 32,
+            32,
+            f(w),
+            f(gr),
+            f(m),
+            f(v),
+            rows,
+            cols,
+            a.lr,
+            a.beta1,
+            a.beta2,
+            a.eps,
+            a.bias1,
+            a.bias2
+        );
+    }
+    done();
+}
+
+}  // namespace ml::igpu

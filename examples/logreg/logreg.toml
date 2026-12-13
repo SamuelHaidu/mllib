@@ -1,0 +1,19 @@
+# Logistic regression smoke test. Override any key on the command line:
+#   ./build/release/logreg train.epochs=20 train.lr=3e-3 run.dir=runs/logreg_b
+
+[run]
+dir = "runs/logreg"
+seed = 1
+device = "cpu"         # cpu or igpu (Intel Iris Xe)
+ema = 0.0              # live metrics: 0 = each step's values, 0.98 = smoothed
+
+[data]
+samples = 20000      # synthetic: y = [x . w + noise * n > 0]
+features = 32
+noise = 0.5
+validation = 0.2     # fraction held out
+
+[train]
+epochs = 10
+batch = 256
+lr = 0.01

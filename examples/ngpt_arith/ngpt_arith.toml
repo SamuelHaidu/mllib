@@ -1,0 +1,36 @@
+# nGPT learns integer arithmetic: "a op b = answer <end>", one token per digit and operator.
+# ops: + - / (integer division) % (remainder). Operands have 1..max_digits digits (digit count
+# uniform). The loss and the metrics count only the tokens after "=" (answer + <end>).
+#   ./build/release/ngpt_arith run.profile=true train.epochs=1 train.steps=20
+
+[run]
+dir = "runs/ngpt_arith"
+seed = 1
+device = "igpu"         # cpu or igpu (Intel Iris Xe)
+ema = 0.0              # live metrics: 0 = each step's values, 0.98 = smoothed
+profile = false
+
+[data]
+max_digits = 6
+ops = "+-/%"
+reverse = false        # true: answer digits least significant first (easier carries)
+
+[model]
+type = "ngpt"           # ngpt | pair (complex-stream recurrent block: SinCos in, complex state, SinCos FFN)
+linear_io = false      # pair: linear input / output projections (unit columns) instead of SinCos
+d = 128
+heads = 4
+layers = 2
+ff = 512               # 4 x d
+rope_theta = 100.0
+window = 0             # attention sliding window in tokens, 0 = whole sequence
+lru_layers = 0         # LRU sidecar on the first N blocks (state resets every sequence here)
+
+[train]
+epochs = 20
+steps = 200            # steps per epoch
+batch = 64
+lr = 2e-3             # constant: nGPT needs no warmup, decay or weight decay
+
+[eval]
+batches = 16           # per operator, final breakdown
