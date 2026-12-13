@@ -206,6 +206,29 @@ struct GemmBatch {
 };
 void gemm_batched(GemmBatch& g);
 
+// Quintic Newton-Schulz (Keller Jordan), the orthogonalization of Muon: `steps` times
+// X <- X (a I + b G + c G G) with G = X^T X, for all items. The iGPU runs sizes that suit the
+// assembly GEMMs on them, the rest goes through gemm_batched. The first call prepares the batches:
+// the items must not change afterwards.
+struct NewtonSchulz {
+    static constexpr float a = 3.4445F, b = -4.7750F, c = 2.0315F;
+    struct Item {
+        Tensor x, next;     // [m, n], m >= n; X alternates between the two, starting in x
+        Tensor gram, poly;  // [n, n] scratch
+    };
+    std::vector<Item> items;
+    static Tensor&    result(Item& item, int steps) { return steps % 2 == 0 ? item.x : item.next; }
+
+    struct Group {  // items with the same n, for the assembly GEMMs
+        std::vector<std::size_t> items;
+        Tensor                   table;
+    };
+    std::vector<Group> groups;
+    GemmBatch          gram[2], poly, step[2];  // the others; [parity]: X in x or in next
+    bool               ready = false;
+};
+void newton_schulz(NewtonSchulz& ns, int steps);
+
 // Complex gated LRU with input-dependent rotation (see kernels/cpu.hpp cglru_fwd):
 // p [B, T, 4w] = [a | theta | ur | ui], h0, last [B, 2w], h [B, T, 2w].
 void cglru_fwd(const Tensor& p, const Tensor& h0, Tensor& h, Tensor& last);

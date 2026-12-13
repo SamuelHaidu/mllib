@@ -1508,6 +1508,24 @@ kernel void gemm_batched(global float* A, uint table, int tiles_m) {
     }
 }
 
+// For every (in, out) of the table: out = scale S + diagonal I, where S is the symmetric [n, n] matrix
+// whose lower half is in `in`. 16 x 16 tiles, each with its mirror image. in == out needs scale = 1.
+kernel void symmetric(global float* A, uint table, int n, float scale, float diagonal) {
+    const int side = n / 16, id = get_group_id(0), pair = id / (side * side), tile = id % (side * side);
+    const int r0 = tile / side * 16, c0 = tile % side * 16, l = get_local_id(0), r = l / 16, c = l % 16;
+    if (c0 > r0) return;  // uniform over the work-group
+    const uint  in = I(A)[table + 2 * pair], out = I(A)[table + 2 * pair + 1];
+    local float s[16][16];
+    s[r][c] = scale * A[in + (r0 + r) * n + c0 + c];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    if (r0 == c0) {
+        A[out + (r0 + r) * n + c0 + c] = s[max(r, c)][min(r, c)] + (r == c ? diagonal : 0.0f);
+    } else {
+        A[out + (r0 + r) * n + c0 + c] = s[r][c];
+        A[out + (c0 + r) * n + r0 + c] = s[c][r];
+    }
+}
+
 // RoPE, rotate-half pairs (e, e + dh/2) per head; one work item per pair.
 kernel void rope(global float* A, uint x, uint y, int rows, int T, int H, int dh, float theta,
                  float sign, int offset) {

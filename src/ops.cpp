@@ -708,6 +708,53 @@ void gemm_batched(GemmBatch& gb) {
     cpu::gemm_batched(probs.data(), static_cast<int>(probs.size()));
 }
 
+void newton_schulz(NewtonSchulz& ns, int steps) {
+    ML_CHECK(!ns.items.empty(), "newton_schulz: no items");
+    double flops = 0;
+    for (const NewtonSchulz::Item& it : ns.items) {
+        const Shape& s = it.x.shape();
+        ML_CHECK(s.rank() == 2 && s[0] >= s[1], "newton_schulz: expected [m, n], m >= n");
+        flops += steps * dbl(s[1]) * dbl(s[1]) * (4.0 * dbl(s[0]) + 2.0 * dbl(s[1]));
+    }
+    ML_PROF_KERNEL("newton_schulz", flops, 0.0);
+    if (!ns.ready) {
+        std::vector<NewtonSchulz::Item*> rest;
+#ifdef ML_HAVE_IGPU
+        if (ns.items[0].x.device().kind == DeviceKind::IGpu) {
+            rest = igpu::newton_schulz_groups(ns);
+        } else
+#endif
+        {
+            for (NewtonSchulz::Item& it : ns.items) {
+                rest.push_back(&it);
+            }
+        }
+        // three products: G = X^T X;  P = c G G + b G;  X' = X P + a X
+        for (NewtonSchulz::Item* it : rest) {
+            for (int par = 0; par < 2; ++par) {
+                Tensor& x    = par == 0 ? it->x : it->next;
+                Tensor& next = par == 0 ? it->next : it->x;
+                ns.gram[par].items.push_back({&x, true, &x, false, &it->gram, nullptr, 0.0F, 1.0F});
+                ns.step[par].items.push_back({&x, false, &it->poly, false, &next, &x, ns.a, 1.0F});
+            }
+            ns.poly.items.push_back(
+                {&it->gram, false, &it->gram, false, &it->poly, &it->gram, ns.b, ns.c}
+            );
+        }
+        ns.ready = true;
+    }
+#ifdef ML_HAVE_IGPU
+    for (const NewtonSchulz::Group& group : ns.groups) {
+        igpu::newton_schulz(ns, group, steps);
+    }
+#endif
+    for (int k = 0; k < steps && !ns.poly.items.empty(); ++k) {
+        gemm_batched(ns.gram[k % 2]);
+        gemm_batched(ns.poly);
+        gemm_batched(ns.step[k % 2]);
+    }
+}
+
 void cglru_fwd(const Tensor& p, const Tensor& h0, Tensor& h, Tensor& last) {
     supported(p, "cglru_fwd");
     ML_CHECK(p.shape().rank() == 3 && p.shape()[2] % 4 == 0, "cglru_fwd: p must be [B, T, 4w]");

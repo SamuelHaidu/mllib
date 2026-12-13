@@ -108,15 +108,15 @@ private:
     std::int64_t                      step_ = 0;
     std::vector<Parameter*>           params_;
     std::vector<Tensor>               m_, v_;  // Muon parameters use v_ as Newton-Schulz scratch
-    // Muon: Newton-Schulz runs on X = the Nesterov update stored tall ([max, min] of the matrix
-    // shape: wide matrices transposed), ping-ponging X <-> x2; all matrices batched per stage.
+    // Muon: X = the Nesterov update stored tall ([max, min] of the matrix shape: wide matrices
+    // transposed), all matrices orthogonalized together.
     struct MuonBuffers {
-        bool   on = false, trans = false;
-        Tensor x, x2, gram, poly, part;
+        bool        on = false, trans = false;
+        std::size_t item = 0;  // in orthogonalize_
+        Tensor      part;
     };
     std::vector<MuonBuffers>   muon_;
-    ops::GemmBatch             ns_gram_[2], ns_poly_, ns_step_[2];  // [parity]: X -> x2 or x2 -> X
-    void                       muon_bind();
+    ops::NewtonSchulz          orthogonalize_;
     void                       muon_update_all(float lr);
     std::vector<const Tensor*> grads_;  // for the one-call gradient norm
 };

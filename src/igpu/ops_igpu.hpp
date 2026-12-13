@@ -174,6 +174,9 @@ void muon_update(
     Tensor& w, Tensor& g, const Tensor& o, int rows, int cols, bool trans, float lr, float keep
 );
 void gemm_batched(ops::GemmBatch& gb, const std::vector<cpu::GemmProblem>& probs);
+// Fills ns.groups with the items that suit the assembly GEMMs and returns the others.
+std::vector<ops::NewtonSchulz::Item*> newton_schulz_groups(ops::NewtonSchulz& ns);
+void newton_schulz(ops::NewtonSchulz& ns, const ops::NewtonSchulz::Group& group, int steps);
 void cglru_fwd(const Tensor& p, const Tensor& h0, Tensor& h, Tensor& last, int B, int T, int w);
 void cglru_bwd(
     const Tensor& p,

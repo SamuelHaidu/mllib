@@ -355,6 +355,27 @@ void ops_match() {
         }
     );
     same(
+        "newton_schulz (assembly and other sizes)",
+        {rnd({96, 64}, 181, 0, 0.01F),
+         rnd({100, 64}, 182, 0, 0.01F),
+         rnd({48, 48}, 183, 0, 0.01F),
+         rnd({70, 40}, 184, 0, 0.01F)},
+        {{96, 64}, {100, 64}, {48, 48}, {70, 40}},
+        [](auto& in, auto& out) {
+            ml::ops::NewtonSchulz ns;
+            for (std::size_t i = 0; i < in.size(); ++i) {
+                const std::int64_t n       = in[i].shape()[1];
+                const auto         scratch = [&] {
+                    return Tensor::zeros({n, n}, ml::DType::F32, in[i].device());
+                };
+                ns.items.push_back({in[i], out[i], scratch(), scratch()});
+            }
+            ml::ops::newton_schulz(ns, 3);
+            ml::ops::newton_schulz(ns, 2);  // from x again, with the batches of the first call
+            return 0.0;
+        }
+    );
+    same(
         "cglru fwd + bwd, concat / split",
         {rnd({3, 9, 32}, 151, -2, 2), rnd({3, 16}, 152), rnd({3, 9, 16}, 153), rnd({3, 9, 5}, 154)},
         {{3, 9, 16}, {3, 16}, {3, 9, 32}, {3, 9, 21}, {3, 9, 16}, {3, 9, 5}},

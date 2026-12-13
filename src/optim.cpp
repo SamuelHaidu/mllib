@@ -52,6 +52,7 @@ void Adam::bind(const std::vector<Parameter*>& params) {
     m_.clear();
     v_.clear();
     muon_.clear();
+    orthogonalize_ = {};
     grads_.clear();
     for (Parameter* p : params) {
         if (!p->trainable) {
@@ -72,37 +73,16 @@ void Adam::bind(const std::vector<Parameter*>& params) {
             const Device       d = p->value.device();
             mb.on                = true;
             mb.trans             = rows < cols;
-            mb.x                 = v_.back().view({tall, small});  // Adam's v is unused here
-            mb.x2                = Tensor::zeros({tall, small}, DType::F32, d);
-            mb.gram              = Tensor::zeros({small, small}, DType::F32, d);
-            mb.poly              = Tensor::zeros({small, small}, DType::F32, d);
+            mb.item              = orthogonalize_.items.size();
             mb.part              = Tensor::zeros({(p->value.numel() + 255) / 256}, DType::F32, d);
+            orthogonalize_.items.push_back(
+                {v_.back().view({tall, small}),  // Adam's v is unused here
+                 Tensor::zeros({tall, small}, DType::F32, d),
+                 Tensor::zeros({small, small}, DType::F32, d),
+                 Tensor::zeros({small, small}, DType::F32, d)}
+            );
         }
         muon_.push_back(std::move(mb));
-    }
-    muon_bind();
-}
-
-// Quintic Newton-Schulz (Keller Jordan): X <- a X + (b G + c G^2) X with G = X^T X (X tall), as
-// three batched GEMMs per iteration: G = X^T X;  P = c G G + b G;  X' = X P + a X.
-void Adam::muon_bind() {
-    constexpr float a = 3.4445F, b = -4.7750F, c = 2.0315F;
-    for (int par = 0; par < 2; ++par) {
-        ns_gram_[par] = {};
-        ns_step_[par] = {};
-    }
-    ns_poly_ = {};
-    for (MuonBuffers& mb : muon_) {
-        if (!mb.on) {
-            continue;
-        }
-        for (int par = 0; par < 2; ++par) {
-            Tensor& cur  = par == 0 ? mb.x : mb.x2;
-            Tensor& next = par == 0 ? mb.x2 : mb.x;
-            ns_gram_[par].items.push_back({&cur, true, &cur, false, &mb.gram, nullptr, 0.0F, 1.0F});
-            ns_step_[par].items.push_back({&cur, false, &mb.poly, false, &next, &cur, a, 1.0F});
-        }
-        ns_poly_.items.push_back({&mb.gram, false, &mb.gram, false, &mb.poly, &mb.gram, b, c});
     }
 }
 
@@ -110,16 +90,12 @@ void Adam::muon_update_all(float lr) {
     for (std::size_t i = 0; i < params_.size(); ++i) {
         MuonBuffers& mb = muon_[i];
         if (mb.on) {
-            ops::muon_momentum(params_[i]->grad, m_[i], mb.x, mb.part, mb.trans, c_.muon_momentum);
-            ops::muon_normalize(mb.x, mb.part, 1e-14F);
+            Tensor& x = orthogonalize_.items[mb.item].x;
+            ops::muon_momentum(params_[i]->grad, m_[i], x, mb.part, mb.trans, c_.muon_momentum);
+            ops::muon_normalize(x, mb.part, 1e-14F);
         }
     }
-    for (int k = 0; k < c_.muon_ns_steps; ++k) {
-        ops::gemm_batched(ns_gram_[k % 2]);
-        ops::gemm_batched(ns_poly_);
-        ops::gemm_batched(ns_step_[k % 2]);
-    }
-    const bool in_x2 = c_.muon_ns_steps % 2 == 1;
+    ops::newton_schulz(orthogonalize_, c_.muon_ns_steps);
     for (std::size_t i = 0; i < params_.size(); ++i) {
         MuonBuffers& mb = muon_[i];
         if (!mb.on) {
@@ -130,7 +106,9 @@ void Adam::muon_update_all(float lr) {
         const float scale = 0.2F * std::sqrt(std::max(rows, cols));
         const float keep  = p.decay ? 1.0F - (lr * c_.weight_decay) : 1.0F;
         // the result is tall; muon_update reads it transposed back for wide matrices
-        ops::muon_update(p.value, p.grad, in_x2 ? mb.x2 : mb.x, mb.trans, lr * scale, keep);
+        const Tensor& o =
+            ops::NewtonSchulz::result(orthogonalize_.items[mb.item], c_.muon_ns_steps);
+        ops::muon_update(p.value, p.grad, o, mb.trans, lr * scale, keep);
     }
 }
 
@@ -176,7 +154,7 @@ float Adam::step() {
     if (!flat.empty()) {
         ops::adam_multi(flat, a);  // all Euclidean parameters in one call
     }
-    if (!ns_poly_.items.empty()) {
+    if (!orthogonalize_.items.empty()) {
         muon_update_all(a.lr);
     }
     return norm;

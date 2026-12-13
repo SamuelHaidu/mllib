@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <utility>
+#include <vector>
 
 #include "igpu/runtime.hpp"
 #include "ml/profile.hpp"
@@ -28,6 +30,10 @@ std::uint32_t f(const Tensor& t) {  // float offset
 
 int n32(std::int64_t v) {
     return static_cast<int>(v);
+}
+
+std::int64_t n64(std::size_t v) {
+    return static_cast<std::int64_t>(v);
 }
 
 std::size_t g(std::int64_t n) {
@@ -1127,6 +1133,111 @@ void gemm_batched(ops::GemmBatch& gb, const std::vector<cpu::GemmProblem>& probs
         f(gb.table),
         tiles_m
     );
+    done();
+}
+
+namespace {
+
+// The (in, out) pairs of the `symmetric` kernel, in the order of NewtonSchulz::Group::table.
+enum class Mirror : std::uint8_t { Gram, Poly, GramToNext, GramToX };
+
+}  // namespace
+
+std::vector<ops::NewtonSchulz::Item*> newton_schulz_groups(ops::NewtonSchulz& ns) {
+    std::vector<ops::NewtonSchulz::Item*>            rest;
+    std::map<std::int64_t, std::vector<std::size_t>> by_size;
+    for (std::size_t i = 0; i < ns.items.size(); ++i) {
+        const Shape& s = ns.items[i].x.shape();
+        if (s[1] >= 32 && s[1] % 16 == 0 && s[0] % 4 == 0) {
+            by_size[s[1]].push_back(i);
+        } else {
+            rest.push_back(&ns.items[i]);
+        }
+    }
+    for (const auto& [n, items] : by_size) {
+        std::vector<std::uint32_t> pairs;
+        for (const Mirror which :
+             {Mirror::Gram, Mirror::Poly, Mirror::GramToNext, Mirror::GramToX}) {
+            for (const std::size_t i : items) {
+                const ops::NewtonSchulz::Item& it = ns.items[i];
+                pairs.push_back(f(which == Mirror::Poly ? it.poly : it.gram));
+                pairs.push_back(
+                    f(which == Mirror::Gram         ? it.gram
+                      : which == Mirror::Poly       ? it.poly
+                      : which == Mirror::GramToNext ? it.next
+                                                    : it.x)
+                );
+            }
+        }
+        Tensor host = Tensor::empty({n64(pairs.size())}, DType::I32, Device::cpu());
+        std::memcpy(host.i32(), pairs.data(), pairs.size() * sizeof(std::uint32_t));
+        ns.groups.push_back({items, host.to(Device::igpu())});
+    }
+    return rest;
+}
+
+// The tiles of all matrices of a stage go out together: those of one small matrix would not fill
+// the GPU. G and P = a I + G (b I + c G) are symmetric, so only their lower halves are computed,
+// and the terms in I cost no product: X P is the whole update.
+void newton_schulz(ops::NewtonSchulz& ns, const ops::NewtonSchulz::Group& group, int steps) {
+    using Tiles     = std::vector<Runtime::Tile>;
+    const int n     = n32(ns.items[group.items[0]].x.shape()[1]);
+    const int count = n32(n64(group.items.size()));
+
+    const auto at = [n](const Tensor& t, int row, int col) {
+        return t.arena_offset() + static_cast<Off>(((std::int64_t{row} * n) + col) * 4);
+    };
+    // tile(row, col) for the 16 x 32 tiles of an [m, n] matrix or of its lower half. Last tiles
+    // that do not fit are moved back. An even number of them, for the thread pairs (Runtime::Tile).
+    const auto add = [n](Tiles& out, int m, bool lower, auto tile) {
+        const std::size_t before = out.size();
+        for (int row = 0; row < m; row += 16) {
+            for (int col = 0; col < n && (!lower || col < row + 16); col += 32) {
+                out.push_back(tile(std::min(row, m - 16), std::min(col, n - 32)));
+            }
+        }
+        if ((out.size() - before) % 2 != 0) {
+            out.push_back(out.back());
+        }
+    };
+    // out = scale * in + diagonal * I, with the upper half of `in` taken from the lower
+    const auto mirror = [&](Mirror which, float scale, float diagonal) {
+        const std::size_t tiles = g(std::int64_t{n / 16} * (n / 16));
+        const auto        from  = static_cast<std::uint32_t>(static_cast<int>(which) * 2 * count);
+        rt().run(
+            "symmetric", g(count) * tiles * 256, 256, f(group.table) + from, n, scale, diagonal
+        );
+    };
+    for (int k = 0; k < steps; ++k) {
+        Tiles gram, poly, step;
+        for (const std::size_t i : group.items) {
+            const ops::NewtonSchulz::Item& it   = ns.items[i];
+            const Tensor&                  x    = k % 2 == 0 ? it.x : it.next;
+            const Tensor&                  next = k % 2 == 0 ? it.next : it.x;
+            const int                      m    = n32(x.shape()[0]);
+            add(gram, n, true, [&](int row, int col) {
+                return Runtime::Tile{
+                    at(x, 0, row), n, at(x, 0, col), n, at(it.gram, row, col), n, m
+                };
+            });
+            add(poly, n, true, [&](int row, int col) {  // `next` holds b I + c G for now
+                return Runtime::Tile{
+                    at(it.gram, row, 0), n, at(next, 0, col), n, at(it.poly, row, col), n, n
+                };
+            });
+            add(step, m, false, [&](int row, int col) {
+                return Runtime::Tile{
+                    at(x, row, 0), n, at(it.poly, 0, col), n, at(next, row, col), n, n
+                };
+            });
+        }
+        rt().gemmt_tiles(gram);
+        mirror(Mirror::Gram, 1.0F, 0.0F);
+        mirror(k % 2 == 0 ? Mirror::GramToNext : Mirror::GramToX, ns.c, ns.b);
+        rt().gemm_tiles(poly);
+        mirror(Mirror::Poly, 1.0F, ns.a);
+        rt().gemm_tiles(step);
+    }
     done();
 }
 
