@@ -734,13 +734,14 @@ kernel void attn_band_bwd_kv_wg(global float* A, uint q, uint tau, uint probs, u
     }
 }
 
-kernel void attn_dtau(global float* A, uint dtp, uint dtau, int B, int H, int T) {  // dtau += sum
-    const int h = get_global_id(0);
-    if (h >= H) return;
-    float s = 0.0f;
-    for (int b = 0; b < B; ++b)
-        for (int i = 0; i < T; ++i) s += A[dtp + (b * H + h) * T + i];
-    A[dtau + h] += s;
+// dtau[h] += sum of the head's rows of dtp [B, H, T]. Launch with global = H * 256, local = 256.
+kernel void attn_dtau(global float* A, uint dtp, uint dtau, int B, int H, int T) {
+    local float red[256];
+    const int   h = get_group_id(0), l = get_local_id(0);
+    float       s = 0.0f;
+    for (int x = l; x < B * T; x += 256) s += A[dtp + (x / T * H + h) * T + x % T];
+    s = group_sum256(s, red);
+    if (l == 0) A[dtau + h] += s;
 }
 
 // Real diagonal LRU, lambda = exp(-exp(nu)): h_t = lambda h_{t-1} + sqrt(1 - lambda^2) x_t.

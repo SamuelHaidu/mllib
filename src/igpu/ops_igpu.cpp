@@ -632,7 +632,7 @@ void attention_bwd(
             rows_local(R + W - 1, dh),
             rows_local(R + W - 1, dh)
         );
-        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, T);
         done();
         return;
     }
@@ -675,7 +675,7 @@ void attention_bwd(
             dh,
             W
         );
-        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, T);
         done();
         return;
     }
@@ -733,7 +733,7 @@ void attention_bwd(
             att_local(T, dh),
             LocalBytes{static_cast<std::size_t>(T) * static_cast<std::size_t>(T) * sizeof(float)}
         );
-        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, T);
         done();
         return;
     }
@@ -743,7 +743,7 @@ void attention_bwd(
     p.apply(ds, k, dq);
     p.apply_transposed(ds, q, dk);
     p.apply_transposed(probs, d_o, dv);
-    rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+    rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, T);
     done();
 }
 
