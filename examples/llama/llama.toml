@@ -30,4 +30,5 @@ lr = 1e-3
 beta2 = 0.95
 weight_decay = 0.1     # projections only: not the embedding or the norms
 clip_norm = 1.0
+muon = false           # true: Muon for the weight matrices of the blocks (main.cpp only)
 val_batches = 1

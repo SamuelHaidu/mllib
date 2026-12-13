@@ -145,7 +145,8 @@ int main(int argc, char** argv) try {
     const ml::AdamConfig adam{
         .beta2        = cfg.get<float>("train.beta2"),
         .weight_decay = cfg.get<float>("train.weight_decay"),
-        .clip_norm    = cfg.get<float>("train.clip_norm")
+        .clip_norm    = cfg.get<float>("train.clip_norm"),
+        .muon         = cfg.get<bool>("train.muon", false)
     };
     const auto profile = cfg.get<bool>("run.profile", false);
     cfg.check_unused();
