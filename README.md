@@ -152,8 +152,8 @@ trains the same model in PyTorch, to compare speed, memory and results.
   measured on one chip, the i7-1165G7.
 - Linux is the tested platform. Windows support (clang with the MSVC libraries) is new and untested.
 - Numbers are fp32 only: no fp16 or int8 yet.
-- Attention is fast when the sequence length and the head size are multiples of 32, or when
-  `tokens x head size <= 1536`. Other shapes use much slower kernels.
+- Sizes that are multiples of 32 (width, head size, sequence length, vocabulary) are the fastest.
+  Others work, padded or with a slower kernel for the edges.
 - This is research code. The API can change.
 
 ## FAQ

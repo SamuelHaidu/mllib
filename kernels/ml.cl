@@ -320,101 +320,17 @@ kernel void stream_bwd(global float* A, uint h, uint y, uint alpha, uint out, ui
     }
 }
 
-// Sliding window: query i sees keys (i - W, i] (W = 0: all j <= i); key j is seen by i < hi.
-inline int att_lo(int i, int W) { return W > 0 ? max(0, i - W + 1) : 0; }
-inline int att_hi(int j, int T, int W) { return W > 0 ? min(T, j + W) : T; }
-
-// Causal attention, one work-item per (b, h, i). q k v o [B, T, H * dh], probs [B, H, T, T].
-kernel void attn_fwd(global float* A, uint q, uint k, uint v, uint tau, uint o, uint probs, int B, int T,
-                     int H, int dh, int W) {
-    const int id = get_global_id(0);
-    if (id >= B * H * T) return;
-    const int  i = id % T, h = (id / T) % H, b = id / (T * H);
-    const int  d  = H * dh;
-    const uint qi = q + (b * T + i) * d + h * dh;
-    const uint p  = probs + ((b * H + h) * T + i) * T;
-    const int  lo = att_lo(i, W);
-    float mx = -3.4e38f;
-    for (int j = lo; j <= i; ++j) {
-        const uint kj = k + (b * T + j) * d + h * dh;
-        float s = 0.0f;
-        for (int e = 0; e < dh; ++e) s = mad(A[qi + e], A[kj + e], s);
-        A[p + j] = A[tau + h] * s;
-        mx = fmax(mx, A[p + j]);
-    }
-    float sum = 0.0f;
-    for (int j = lo; j <= i; ++j) {
-        A[p + j] = exp(A[p + j] - mx);
-        sum += A[p + j];
-    }
-    const float inv = 1.0f / sum;
-    const uint  oi  = o + (b * T + i) * d + h * dh;
-    for (int e = 0; e < dh; ++e) A[oi + e] = 0.0f;
-    for (int j = lo; j <= i; ++j) {
-        A[p + j] *= inv;
-        const uint vj = v + (b * T + j) * d + h * dh;
-        for (int e = 0; e < dh; ++e) A[oi + e] = mad(A[p + j], A[vj + e], A[oi + e]);
-    }
-}
-
-// Per query i: ds_ij = p_ij (<do_i, v_j> - sum_j p_ij <do_i, v_j>) into ds [B, H, T, T],
-// dq_i = tau sum_j ds_ij k_j, and dtp [B, H, T] = sum_j ds_ij <q_i, k_j> (for dtau).
-kernel void attn_bwd_q(global float* A, uint q, uint k, uint v, uint tau, uint probs, uint dO, uint dq,
-                       uint ds, uint dtp, int B, int T, int H, int dh, int W) {
-    const int id = get_global_id(0);
-    if (id >= B * H * T) return;
-    const int  i = id % T, h = (id / T) % H, b = id / (T * H);
-    const int  d  = H * dh;
-    const uint ri = (b * T + i) * d + h * dh;
-    const uint p  = probs + ((b * H + h) * T + i) * T;
-    const uint s  = ds + ((b * H + h) * T + i) * T;
-    const int  lo = att_lo(i, W);
-    float pdp = 0.0f;
-    for (int j = lo; j <= i; ++j) {
-        const uint vj = v + (b * T + j) * d + h * dh;
-        float dp = 0.0f;
-        for (int e = 0; e < dh; ++e) dp = mad(A[dO + ri + e], A[vj + e], dp);
-        A[s + j] = dp;
-        pdp = mad(A[p + j], dp, pdp);
-    }
-    const float th = A[tau + h];
-    for (int e = 0; e < dh; ++e) A[dq + ri + e] = 0.0f;
-    float dt = 0.0f;
-    for (int j = lo; j <= i; ++j) {
-        const float dsj = A[p + j] * (A[s + j] - pdp);
-        A[s + j] = dsj;
-        const uint kj = k + (b * T + j) * d + h * dh;
-        float qk = 0.0f;
-        for (int e = 0; e < dh; ++e) {
-            qk = mad(A[q + ri + e], A[kj + e], qk);
-            A[dq + ri + e] = mad(th * dsj, A[kj + e], A[dq + ri + e]);
-        }
-        dt = mad(dsj, qk, dt);
-    }
-    A[dtp + (b * H + h) * T + i] = dt;
-}
-
-// Per key j: dv_j = sum_{i >= j} p_ij do_i, dk_j = tau sum_{i >= j} ds_ij q_i.
-kernel void attn_bwd_kv(global float* A, uint q, uint tau, uint probs, uint dO, uint ds, uint dk, uint dv,
-                        int B, int T, int H, int dh, int W) {
-    const int id = get_global_id(0);
-    if (id >= B * H * T) return;
-    const int  j = id % T, h = (id / T) % H, b = id / (T * H);
-    const int  d  = H * dh;
-    const uint rj = (b * T + j) * d + h * dh;
-    const float th = A[tau + h];
-    for (int e = 0; e < dh; ++e) {
-        A[dk + rj + e] = 0.0f;
-        A[dv + rj + e] = 0.0f;
-    }
-    const int hi = att_hi(j, T, W);
-    for (int i = j; i < hi; ++i) {
-        const uint  ri  = (b * T + i) * d + h * dh;
-        const float pij = A[probs + ((b * H + h) * T + i) * T + j];
-        const float sij = A[ds + ((b * H + h) * T + i) * T + j];
-        for (int e = 0; e < dh; ++e) {
-            A[dv + rj + e] = mad(pij, A[dO + ri + e], A[dv + rj + e]);
-            A[dk + rj + e] = mad(th * sij, A[q + ri + e], A[dk + rj + e]);
+// dst [N, Td, H, dd] = src [N, Ts, H, ds], cut or filled with zeros in the two sizes that differ.
+// causal: also zeros right of the diagonal. One thread per (n, row).
+ROW_THREAD kernel void resize(global float* A, uint src, uint dst, int H, int Ts, int ds, int Td, int dd,
+                              int causal) {
+    const int b = get_group_id(0) / Td, i = get_group_id(0) % Td, l = get_sub_group_local_id();
+    const int n = causal ? min(ds, i + 1) : ds;
+    for (int h = 0; h < H; ++h) {
+        const uint from = src + ((b * Ts + i) * H + h) * ds, to = dst + ((b * Td + i) * H + h) * dd;
+        for (int e = 0; e < dd; e += 16) {
+            const float v = i < Ts && e < n ? LOAD16(from + e) : 0.0f;
+            store_lanes(A, to + e, e + l < n ? v : 0.0f, dd - e);
         }
     }
 }
@@ -473,7 +389,7 @@ inline void att_load(global const float* A, uint src, local float* dst, int b, i
 }
 
 kernel void attn_fwd_wg(global float* A, uint q, uint k, uint v, uint tau, uint o, uint probs, int B,
-                        int T, int H, int dh, int W, local float* Q, local float* K, local float* V) {
+                        int T, int H, int dh, local float* Q, local float* K, local float* V) {
     const int   b = get_group_id(0) / H, h = get_group_id(0) % H, l = get_local_id(0);
     const int   d = H * dh;
     att_load(A, q, Q, b, h, T, H, dh);
@@ -484,37 +400,36 @@ kernel void attn_fwd_wg(global float* A, uint q, uint k, uint v, uint tau, uint 
     const float th = A[tau + h];
     for (int x = l; x < T * T; x += ATT_WG) {
         const int i = x / T, j = x % T;
-        if (j > i || j < att_lo(i, W)) continue;
+        if (j > i) continue;
         float s = 0.0f;
         for (int e = 0; e < dh; ++e) s = mad(Q[i * dh + e], K[j * dh + e], s);
         A[p + x] = th * s;
     }
     barrier(CLK_GLOBAL_MEM_FENCE);
     for (int i = l; i < T; i += ATT_WG) {
-        const int lo = att_lo(i, W);
-        float mx = -3.4e38f;
-        for (int j = lo; j <= i; ++j) mx = fmax(mx, A[p + i * T + j]);
+                float mx = -3.4e38f;
+        for (int j = 0; j <= i; ++j) mx = fmax(mx, A[p + i * T + j]);
         float sum = 0.0f;
-        for (int j = lo; j <= i; ++j) {
+        for (int j = 0; j <= i; ++j) {
             const float ev = exp(A[p + i * T + j] - mx);
             A[p + i * T + j] = ev;
             sum += ev;
         }
         const float inv = 1.0f / sum;
-        for (int j = lo; j <= i; ++j) A[p + i * T + j] *= inv;
+        for (int j = 0; j <= i; ++j) A[p + i * T + j] *= inv;
     }
     barrier(CLK_GLOBAL_MEM_FENCE);
     for (int x = l; x < T * dh; x += ATT_WG) {
         const int i = x / dh, e = x % dh;
         float     acc = 0.0f;
-        for (int j = att_lo(i, W); j <= i; ++j) acc = mad(A[p + i * T + j], V[j * dh + e], acc);
+        for (int j = 0; j <= i; ++j) acc = mad(A[p + i * T + j], V[j * dh + e], acc);
         A[o + (b * T + i) * d + h * dh + e] = acc;
     }
 }
 
 // Backward in one kernel: ds = p (dp - rowsum(p dp)), dq, dk, dv, and dtp [B, H, T] for dtau.
 kernel void attn_bwd_wg(global float* A, uint q, uint k, uint v, uint tau, uint probs, uint dO, uint dq,
-                        uint dk, uint dv, uint ds, uint dtp, int B, int T, int H, int dh, int W,
+                        uint dk, uint dv, uint ds, uint dtp, int B, int T, int H, int dh,
                         local float* Q, local float* K, local float* V, local float* G,
                         local float* QK) {
     const int   b = get_group_id(0) / H, h = get_group_id(0) % H, l = get_local_id(0);
@@ -529,7 +444,7 @@ kernel void attn_bwd_wg(global float* A, uint q, uint k, uint v, uint tau, uint 
     const float th = A[tau + h];
     for (int x = l; x < T * T; x += ATT_WG) {  // dp_ij = <do_i, v_j>, qk_ij = <q_i, k_j>
         const int i = x / T, j = x % T;
-        if (j > i || j < att_lo(i, W)) continue;
+        if (j > i) continue;
         float dp = 0.0f, qk = 0.0f;
         for (int e = 0; e < dh; ++e) {
             dp = mad(G[i * dh + e], V[j * dh + e], dp);
@@ -540,11 +455,10 @@ kernel void attn_bwd_wg(global float* A, uint q, uint k, uint v, uint tau, uint 
     }
     barrier(CLK_GLOBAL_MEM_FENCE | CLK_LOCAL_MEM_FENCE);
     for (int i = l; i < T; i += ATT_WG) {
-        const int lo = att_lo(i, W);
-        float pdp = 0.0f;
-        for (int j = lo; j <= i; ++j) pdp = mad(A[p + i * T + j], A[s + i * T + j], pdp);
+                float pdp = 0.0f;
+        for (int j = 0; j <= i; ++j) pdp = mad(A[p + i * T + j], A[s + i * T + j], pdp);
         float dt = 0.0f;
-        for (int j = lo; j <= i; ++j) {
+        for (int j = 0; j <= i; ++j) {
             const float dsj = A[p + i * T + j] * (A[s + i * T + j] - pdp);
             A[s + i * T + j] = dsj;
             dt = mad(dsj, QK[i * T + j], dt);
@@ -555,68 +469,9 @@ kernel void attn_bwd_wg(global float* A, uint q, uint k, uint v, uint tau, uint 
     for (int x = l; x < T * dh; x += ATT_WG) {
         const int r = x / dh, e = x % dh;
         float     gq = 0.0f, gk = 0.0f, gv = 0.0f;
-        for (int j = att_lo(r, W); j <= r; ++j) gq = mad(A[s + r * T + j], K[j * dh + e], gq);
-        const int hi = att_hi(r, T, W);
-        for (int i = r; i < hi; ++i) {
+        for (int j = 0; j <= r; ++j) gq = mad(A[s + r * T + j], K[j * dh + e], gq);
+        for (int i = r; i < T; ++i) {
             gv = mad(A[p + i * T + r], G[i * dh + e], gv);
-            gk = mad(A[s + i * T + r], Q[i * dh + e], gk);
-        }
-        const uint at = (b * T + r) * d + h * dh + e;
-        A[dq + at] = th * gq;
-        A[dk + at] = th * gk;
-        A[dv + at] = gv;
-    }
-}
-
-// Backward for long sequences: q, k, v staged in local memory; do and the q.k table read from
-// global memory (dO, qkb [B, H, T, T]) so 3 arrays of T * dh fit in 64 KB.
-kernel void attn_bwd_wg_big(global float* A, uint q, uint k, uint v, uint tau, uint probs, uint dO,
-                            uint dq, uint dk, uint dv, uint ds, uint dtp, uint qkb, int B, int T, int H,
-                            int dh, int W, local float* Q, local float* K, local float* V) {
-    const int   b = get_group_id(0) / H, h = get_group_id(0) % H, l = get_local_id(0);
-    const int   d = H * dh;
-    att_load(A, q, Q, b, h, T, H, dh);
-    att_load(A, k, K, b, h, T, H, dh);
-    att_load(A, v, V, b, h, T, H, dh);
-    barrier(CLK_LOCAL_MEM_FENCE);
-    const uint  p  = probs + (b * H + h) * T * T;
-    const uint  s  = ds + (b * H + h) * T * T;
-    const uint  qk = qkb + (b * H + h) * T * T;
-    const float th = A[tau + h];
-    for (int x = l; x < T * T; x += ATT_WG) {  // dp_ij = <do_i, v_j>, qk_ij = <q_i, k_j>
-        const int i = x / T, j = x % T;
-        if (j > i || j < att_lo(i, W)) continue;
-        const uint gi = dO + (b * T + i) * d + h * dh;
-        float      dp = 0.0f, c = 0.0f;
-        for (int e = 0; e < dh; ++e) {
-            dp = mad(A[gi + e], V[j * dh + e], dp);
-            c  = mad(Q[i * dh + e], K[j * dh + e], c);
-        }
-        A[s + x]  = dp;
-        A[qk + x] = c;
-    }
-    barrier(CLK_GLOBAL_MEM_FENCE);
-    for (int i = l; i < T; i += ATT_WG) {
-        const int lo = att_lo(i, W);
-        float pdp = 0.0f;
-        for (int j = lo; j <= i; ++j) pdp = mad(A[p + i * T + j], A[s + i * T + j], pdp);
-        float dt = 0.0f;
-        for (int j = lo; j <= i; ++j) {
-            const float dsj = A[p + i * T + j] * (A[s + i * T + j] - pdp);
-            A[s + i * T + j] = dsj;
-            dt = mad(dsj, A[qk + i * T + j], dt);
-        }
-        A[dtp + (b * H + h) * T + i] = dt;
-    }
-    barrier(CLK_GLOBAL_MEM_FENCE);
-    for (int x = l; x < T * dh; x += ATT_WG) {
-        const int r = x / dh, e = x % dh;
-        float     gq = 0.0f, gk = 0.0f, gv = 0.0f;
-        for (int j = att_lo(r, W); j <= r; ++j) gq = mad(A[s + r * T + j], K[j * dh + e], gq);
-        const int hi = att_hi(r, T, W);
-        for (int i = r; i < hi; ++i) {
-            const float g = A[dO + (b * T + i) * d + h * dh + e];
-            gv = mad(A[p + i * T + r], g, gv);
             gk = mad(A[s + i * T + r], Q[i * dh + e], gk);
         }
         const uint at = (b * T + r) * d + h * dh + e;

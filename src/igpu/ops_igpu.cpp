@@ -56,7 +56,6 @@ std::pair<double, double> sum_pairs(const Tensor& part, std::int64_t n) {
     return {sum, count};
 }
 
-constexpr int kAttLocal = 2048;  // T * dh floats per staged array for the 4-array backward (32 KB)
 constexpr std::size_t kLocalBytes = 65536;  // Iris Xe shared local memory per work-group
 
 // Query rows per tile of the banded kernels: the largest R in {64, 32, 16} whose staged arrays
@@ -413,6 +412,55 @@ struct HeadProducts {
     std::size_t row_groups() const { return g(std::int64_t{B} * H * T * 16); }
 };
 
+// Short sequences that would need padding are faster in one work-group per head, with everything in
+// local memory.
+bool tiny(int T, int dh) {
+    return !HeadProducts::fits(T, dh) && T <= 32 && T * dh <= 1024;
+}
+
+int round32(int n) {
+    return (n + 31) / 32 * 32;
+}
+
+// Copies [N, Ts, H, ds] to [N, Td, H, dd], dropping or zeroing what does not exist in the other.
+void resize(
+    const Tensor& src,
+    const Tensor& dst,
+    int           N,
+    int           H,
+    int           Ts,
+    int           ds,
+    int           Td,
+    int           dd,
+    bool          causal = false
+) {
+    const std::size_t rows = g(std::int64_t{N} * Td);
+    rt().run("resize", rows * 16, 16, f(src), f(dst), H, Ts, ds, Td, dd, causal ? 1 : 0);
+}
+
+// Attention sizes that are not multiples of 32 run padded with zeros. Extra tokens come last, so
+// the causal mask hides them; extra head columns add nothing to a dot product.
+struct Padding {
+    int B, T, H, dh, T2 = round32(T), dh2 = round32(dh);
+
+    Tensor heads(const Tensor& x) const {  // [B, T, H, dh] -> padded
+        Tensor y = temp(std::int64_t{B} * T2 * H * dh2);
+        resize(x, y, B, H, T, dh, T2, dh2);
+        return y;
+    }
+    Tensor table(const Tensor& x) const {  // [B H, T, T] -> padded
+        Tensor y = empty_table();
+        resize(x, y, B * H, 1, T, T, T2, T2);
+        return y;
+    }
+    Tensor empty_heads() const { return temp(std::int64_t{B} * T2 * H * dh2); }
+    Tensor empty_table() const { return temp(std::int64_t{B} * H * T2 * T2); }
+    void   cut_heads(const Tensor& y, const Tensor& x) const { resize(y, x, B, H, T2, dh2, T, dh); }
+    void   cut_table(const Tensor& y, const Tensor& x) const {
+        resize(y, x, B * H, 1, T2, T2, T, T, /*causal=*/true);
+    }
+};
+
 }  // namespace
 
 void attention_fwd(
@@ -475,16 +523,7 @@ void attention_fwd(
         done();
         return;
     }
-    if (HeadProducts::fits(T, dh)) {
-        const HeadProducts p{B, T, H, dh};
-        p.outer(q, k, probs);
-        rt().run("attn_softmax", p.row_groups(), 16, f(probs), f(tau), H, T);
-        p.apply(probs, v, o);
-        done();
-        return;
-    }
-    if (3 * static_cast<std::size_t>(T) * static_cast<std::size_t>(dh) * sizeof(float)
-        <= kLocalBytes) {
+    if (tiny(T, dh)) {
         rt().run(
             "attn_fwd_wg",
             static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
@@ -499,7 +538,6 @@ void attention_fwd(
             T,
             H,
             dh,
-            W,
             att_local(T, dh),
             att_local(T, dh),
             att_local(T, dh)
@@ -507,22 +545,19 @@ void attention_fwd(
         done();
         return;
     }
-    rt().run(
-        "attn_fwd",
-        g(std::int64_t{B} * H * T),
-        kLocal,
-        f(q),
-        f(k),
-        f(v),
-        f(tau),
-        f(o),
-        f(probs),
-        B,
-        T,
-        H,
-        dh,
-        W
-    );
+    if (!HeadProducts::fits(T, dh)) {
+        const Padding p{B, T, H, dh};
+        Tensor        out = p.empty_heads(), table = p.empty_table();
+        attention_fwd(p.heads(q), p.heads(k), p.heads(v), tau, out, table, B, p.T2, H, p.dh2, 0);
+        p.cut_heads(out, o);
+        p.cut_table(table, probs);
+        done();
+        return;
+    }
+    const HeadProducts p{B, T, H, dh};
+    p.outer(q, k, probs);
+    rt().run("attn_softmax", p.row_groups(), 16, f(probs), f(tau), H, T);
+    p.apply(probs, v, o);
     done();
 }
 
@@ -644,20 +679,35 @@ void attention_bwd(
         done();
         return;
     }
-    Tensor ds  = temp(rows * T);
-    Tensor dtp = temp(rows);
-    if (HeadProducts::fits(T, dh)) {
-        const HeadProducts p{B, T, H, dh};
-        p.outer(d_o, v, ds);
-        rt().run("attn_softmax_bwd", p.row_groups(), 16, f(probs), f(ds), f(tau), f(dtp), H, T);
-        p.apply(ds, k, dq);
-        p.apply_transposed(ds, q, dk);
-        p.apply_transposed(probs, d_o, dv);
-        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+    if (!HeadProducts::fits(T, dh) && !tiny(T, dh)) {
+        const Padding p{B, T, H, dh};
+        Tensor        q2 = p.empty_heads(), k2 = p.empty_heads(), v2 = p.empty_heads();
+        attention_bwd(
+            p.heads(q),
+            p.heads(k),
+            p.heads(v),
+            tau,
+            p.table(probs),
+            p.heads(d_o),
+            q2,
+            k2,
+            v2,
+            dtau,
+            B,
+            p.T2,
+            H,
+            p.dh2,
+            0
+        );
+        p.cut_heads(q2, dq);
+        p.cut_heads(k2, dk);
+        p.cut_heads(v2, dv);
         done();
         return;
     }
-    if (T * dh <= kAttLocal && T * T <= kAttLocal) {
+    Tensor ds  = temp(rows * T);
+    Tensor dtp = temp(rows);
+    if (tiny(T, dh)) {
         rt().run(
             "attn_bwd_wg",
             static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
@@ -677,7 +727,6 @@ void attention_bwd(
             T,
             H,
             dh,
-            W,
             att_local(T, dh),
             att_local(T, dh),
             att_local(T, dh),
@@ -688,74 +737,12 @@ void attention_bwd(
         done();
         return;
     }
-    if (3 * static_cast<std::size_t>(T) * static_cast<std::size_t>(dh) * sizeof(float)
-        <= kLocalBytes) {  // long sequences: q, k, v local; do and q.k from global memory
-        Tensor qkb = temp(rows * T);
-        rt().run(
-            "attn_bwd_wg_big",
-            static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
-            64,
-            f(q),
-            f(k),
-            f(v),
-            f(tau),
-            f(probs),
-            f(d_o),
-            f(dq),
-            f(dk),
-            f(dv),
-            f(ds),
-            f(dtp),
-            f(qkb),
-            B,
-            T,
-            H,
-            dh,
-            W,
-            att_local(T, dh),
-            att_local(T, dh),
-            att_local(T, dh)
-        );
-        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
-        done();
-        return;
-    }
-    rt().run(
-        "attn_bwd_q",
-        g(rows),
-        kLocal,
-        f(q),
-        f(k),
-        f(v),
-        f(tau),
-        f(probs),
-        f(d_o),
-        f(dq),
-        f(ds),
-        f(dtp),
-        B,
-        T,
-        H,
-        dh,
-        W
-    );
-    rt().run(
-        "attn_bwd_kv",
-        g(rows),
-        kLocal,
-        f(q),
-        f(tau),
-        f(probs),
-        f(d_o),
-        f(ds),
-        f(dk),
-        f(dv),
-        B,
-        T,
-        H,
-        dh,
-        W
-    );
+    const HeadProducts p{B, T, H, dh};
+    p.outer(d_o, v, ds);
+    rt().run("attn_softmax_bwd", p.row_groups(), 16, f(probs), f(ds), f(tau), f(dtp), H, T);
+    p.apply(ds, k, dq);
+    p.apply_transposed(ds, q, dk);
+    p.apply_transposed(probs, d_o, dv);
     rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
     done();
 }

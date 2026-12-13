@@ -9,7 +9,7 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | --- | --- | --- |
 | Devices | CPU, iGPU (Intel Iris Xe: OpenCL + Xe-LP assembly GEMMs, zero-copy arena) | Multiple GPUs |
 | Precision | F32 | F16 storage, Int8 |
-| Kernels | CPU: plain C++ loops. iGPU: assembly GEMMs (aligned shapes), OpenCL C for the rest (`kernels/ml.cl`) | Blocked / oneDNN CPU GEMM, VNNI int8, fast iGPU attention when T or the head size is not a multiple of 32 and T * head size > 1536 |
+| Kernels | CPU: plain C++ loops. iGPU: assembly GEMMs (aligned shapes), OpenCL C for the rest (`kernels/ml.cl`) | Blocked / oneDNN CPU GEMM, VNNI int8, flash attention (the scores are stored, O(T^2) memory) |
 | Layers | `Dense`, `Sigmoid`, `GELU`, `Sequential`, `Embedding`, `RMSNorm`, `SwiGLU`, `LlamaBlock` (RoPE, window, KV-cache `begin_decode` / `step`), `RecurrentBlock`, `ComplexGateLRU`, `TopOneMoE`; unit sphere: `SinCosDense`, `SphereSwiGLU`, `SphereGELU`, `CausalSelfAttention`, `StreamUpdate`, `NGPTBlock`, `Readout`; experimental: `PairRecurrentBlock`, `LRUBlock`, `RGLRUBlock` | KV cache for the nGPT blocks, routers with more than 2 experts |
 | Losses | Binary cross-entropy, softmax cross-entropy (I32 targets, mask) | KL, MSE |
 | Optimizer | Adam / AdamW, Riemannian on the sphere, Muon (`AdamConfig::muon`), global clip | - |

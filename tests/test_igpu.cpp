@@ -93,8 +93,9 @@ void same(
 void ops_match() {
     namespace o = ml::ops;
     // GEMM: assembly-aligned shapes (m%16, n%32, k%16) and odd shapes, every transpose.
-    for (const auto& [m, n, k] :
-         std::vector<std::array<int, 3>>{{64, 96, 48}, {13, 7, 5}, {256, 128, 64}}) {
+    for (const auto& [m, n, k] : std::vector<std::array<int, 3>>{
+             {64, 96, 48}, {13, 7, 5}, {256, 128, 64}, {70, 100, 53}, {1030, 1060, 900}
+         }) {
         for (int t = 0; t < 4; ++t) {
             const bool ta = (t & 1) != 0, tb = (t & 2) != 0;
             for (const bool acc : {false, true}) {
@@ -252,6 +253,23 @@ void ops_match() {
          rnd({2, 128, 128}, 85),
          rnd({4}, 86)},
         {{2, 128, 128}, {2, 4, 128, 128}, {2, 128, 128}, {2, 128, 128}, {2, 128, 128}},
+        [](auto& in, auto& out) {
+            o::attention_fwd(in[0], in[1], in[2], in[3], out[0], out[1]);
+            o::attention_bwd(
+                in[0], in[1], in[2], in[3], out[1], in[4], out[2], out[3], out[4], in[5]
+            );
+            return 0.0;
+        }
+    );
+    same(
+        "attention fwd + bwd, T 45, head 20 (padded)",
+        {rnd({2, 45, 60}, 93),
+         rnd({2, 45, 60}, 94),
+         rnd({2, 45, 60}, 95),
+         rnd({3}, 96, 1, 4),
+         rnd({2, 45, 60}, 97),
+         rnd({3}, 98)},
+        {{2, 45, 60}, {2, 3, 45, 45}, {2, 45, 60}, {2, 45, 60}, {2, 45, 60}},
         [](auto& in, auto& out) {
             o::attention_fwd(in[0], in[1], in[2], in[3], out[0], out[1]);
             o::attention_bwd(
