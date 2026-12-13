@@ -1287,22 +1287,26 @@ float softmax_xent(
     int           V,
     float         weight
 ) {
-    Tensor part = temp(2 * std::int64_t{m});
+    Tensor part = temp((2 * std::int64_t{m}) + 1);  // (loss, valid) per row, then the mask's count
+    const std::uint32_t valid = f(part) + static_cast<std::uint32_t>(2 * m);
+    if (mask.defined()) {
+        rt().run("mask_count", 256, 256, f(mask), m, valid);
+    }
     rt().run(
         "xent",
-        g(m),
-        kLocal,
+        g(std::int64_t{m} * 16),
+        16,
         f(logits),
         f(target),
         mask_off(mask),
         mask.defined() ? 1 : 0,
+        valid,
         f(dl),
         f(part),
-        m,
-        V
+        V,
+        mask.defined() ? weight : weight / static_cast<float>(m)
     );
     const auto [sum, count] = sum_pairs(part, m);
-    scale(dl, count > 0 ? static_cast<float>(weight / count) : 0.0F);
     return count > 0 ? static_cast<float>(sum / count) : 0.0F;
 }
 

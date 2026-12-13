@@ -1019,26 +1019,45 @@ ROW_THREAD kernel void embed_bwd(global float* A, uint order, uint groups, uint 
 
 // ---- losses and metrics: per-row partials, summed on the host ------------------------------
 
-// dl = softmax - onehot (the caller scales by weight / count); part[2r] = loss, part[2r+1] = valid.
-kernel void xent(global float* A, uint logits, uint target, uint mask, int has_mask, uint dl, uint part,
-                 int m, int V) {
-    const int r = get_global_id(0);
-    if (r >= m) return;
+// dl = scale (softmax - onehot); part[2r] = loss, part[2r+1] = valid. One thread per row. The scale
+// is weight / number of valid rows: passed in, or read from A[count] (mask_count) with a mask.
+ROW_THREAD kernel void xent(global float* A, uint logits, uint target, uint mask, int has_mask, uint count,
+                            uint dl, uint part, int V, float weight) {
+    const int  r = get_group_id(0), l = get_sub_group_local_id();
     const uint x = logits + r * V, g = dl + r * V;
     if (has_mask && A[mask + r] == 0.0f) {
-        for (int j = 0; j < V; ++j) A[g + j] = 0.0f;
-        A[part + 2 * r] = 0.0f;
-        A[part + 2 * r + 1] = 0.0f;
+        for (int j = 0; j < V; j += 16) store_lanes(A, g + j, 0.0f, V - j);
+        if (l < 2) A[part + 2 * r + l] = 0.0f;
         return;
     }
-    float mx = -3.4e38f;
-    for (int j = 0; j < V; ++j) mx = fmax(mx, A[x + j]);
-    float sum = 0.0f;
-    for (int j = 0; j < V; ++j) sum += exp(A[x + j] - mx);
-    const int t = I(A)[target + r];
-    for (int j = 0; j < V; ++j) A[g + j] = exp(A[x + j] - mx) / sum - (j == t ? 1.0f : 0.0f);
-    A[part + 2 * r]     = log(sum) + mx - A[x + t];
-    A[part + 2 * r + 1] = 1.0f;
+    // max and sum of exp(x - max) in one pass: the sum is rescaled whenever the maximum grows
+    float mx = -3.4e38f, sum = 0.0f;
+    for (int j = 0; j < V; j += 16) {
+        const float v = LOAD16(x + j);
+        if (j + l < V) {
+            const float top = fmax(mx, v);
+            sum = sum * exp(mx - top) + exp(v - top);
+            mx  = top;
+        }
+    }
+    const float top = sub_group_reduce_max(mx);
+    sum = sub_group_reduce_add(sum * exp(mx - top));
+    const float scale = has_mask ? weight / A[count] : weight, k = scale / sum;
+    const int   t = I(A)[target + r];
+    for (int j = 0; j < V; j += 16)
+        store_lanes(A, g + j, k * exp(LOAD16(x + j) - top) - (j + l == t ? scale : 0.0f), V - j);
+    if (l == 0) A[part + 2 * r] = log(sum) + top - A[x + t];
+    if (l == 1) A[part + 2 * r + 1] = 1.0f;
+}
+
+// out[0] = number of nonzero entries. One 256-lane work-group.
+kernel void mask_count(global float* A, uint mask, int n, uint out) {
+    local float red[256];
+    const int   l = get_local_id(0);
+    float       s = 0.0f;
+    for (int i = l; i < n; i += 256) s += A[mask + i] != 0.0f ? 1.0f : 0.0f;
+    s = group_sum256(s, red);
+    if (l == 0) A[out] = s;
 }
 
 kernel void token_acc(global float* A, uint logits, uint target, uint mask, int has_mask, uint part, int m,
