@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 #include "igpu/runtime.hpp"
 #include "ml/profile.hpp"
@@ -314,6 +315,95 @@ void stream_update_bwd(
     done();
 }
 
+namespace {
+
+// Causal attention as batched matrix products on the assembly GEMMs, as PyTorch does it, but
+// computing only the 16 x 32 tiles on or below the diagonal. Tables are [B, H, T, T]; entries right
+// of the diagonal's 32 x 32 block are never written nor read. Sums are trimmed to whole blocks of
+// 32 rows, so the two tiles of a thread pair always have the same length (Runtime::Tile).
+struct HeadProducts {
+    int B, T, H, dh;
+
+    static bool fits(int T, int dh) { return T % 32 == 0 && dh % 32 == 0; }
+
+    Off table(const Tensor& t, int b, int h, int row, int col) const {
+        const std::int64_t at = (((std::int64_t{b} * H + h) * T + row) * T) + col;
+        return t.arena_offset() + static_cast<Off>(at * 4);
+    }
+    Off rows(const Tensor& x, int b, int h, int row, int col) const {  // x [B, T, H dh]
+        const std::int64_t at = ((std::int64_t{b} * T + row) * H + h) * dh + col;
+        return x.arena_offset() + static_cast<Off>(at * 4);
+    }
+    template <class F>
+    std::vector<Runtime::Tile> tiles(int columns, F tile) const {
+        std::vector<Runtime::Tile> out;
+        out.reserve(static_cast<std::size_t>(B * H * (T / 16) * (columns / 32)));
+        for (int b = 0; b < B; ++b) {
+            for (int h = 0; h < H; ++h) {
+                for (int row = 0; row < T; row += 16) {
+                    for (int col = 0; col < columns; col += 32) {
+                        tile(out, b, h, row, col);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    // table = x y^T
+    void outer(const Tensor& x, const Tensor& y, const Tensor& out) const {
+        const Tensor yt = temp(y.numel());  // [H dh, B T]
+        rt().transpose(y.arena_offset(), yt.arena_offset(), B * T, H * dh);
+        rt().gemm_tiles(tiles(T, [&](auto& list, int b, int h, int row, int col) {
+            if (col > row + 15) {
+                return;  // masked
+            }
+            const std::int64_t at = (std::int64_t{h} * dh * B * T) + (std::int64_t{b} * T) + col;
+            list.push_back(
+                {rows(x, b, h, row, 0),
+                 H * dh,
+                 yt.arena_offset() + static_cast<Off>(at * 4),
+                 B * T,
+                 table(out, b, h, row, col),
+                 T,
+                 dh}
+            );
+        }));
+    }
+    // y = table x: row i sums over j up to the end of its diagonal block
+    void apply(const Tensor& t, const Tensor& x, const Tensor& y) const {
+        rt().gemm_tiles(tiles(dh, [&](auto& list, int b, int h, int row, int col) {
+            list.push_back(
+                {table(t, b, h, row, 0),
+                 T,
+                 rows(x, b, h, 0, col),
+                 H * dh,
+                 rows(y, b, h, row, col),
+                 H * dh,
+                 (row | 31) + 1}
+            );
+        }));
+    }
+    // y = table^T x: row j sums over i from the start of its diagonal block
+    void apply_transposed(const Tensor& t, const Tensor& x, const Tensor& y) const {
+        rt().gemmt_tiles(tiles(dh, [&](auto& list, int b, int h, int row, int col) {
+            const int from = row / 32 * 32;
+            list.push_back(
+                {table(t, b, h, from, row),
+                 T,
+                 rows(x, b, h, from, col),
+                 H * dh,
+                 rows(y, b, h, row, col),
+                 H * dh,
+                 T - from}
+            );
+        }));
+    }
+    std::size_t row_groups() const { return g(std::int64_t{B} * H * T * 16); }
+};
+
+}  // namespace
+
 void attention_fwd(
     const Tensor& q,
     const Tensor& k,
@@ -371,6 +461,14 @@ void attention_fwd(
             dh,
             W
         );
+        done();
+        return;
+    }
+    if (HeadProducts::fits(T, dh)) {
+        const HeadProducts p{B, T, H, dh};
+        p.outer(q, k, probs);
+        rt().run("attn_softmax", p.row_groups(), 16, f(probs), f(tau), H, T);
+        p.apply(probs, v, o);
         done();
         return;
     }
@@ -537,6 +635,17 @@ void attention_bwd(
     }
     Tensor ds  = temp(rows * T);
     Tensor dtp = temp(rows);
+    if (HeadProducts::fits(T, dh)) {
+        const HeadProducts p{B, T, H, dh};
+        p.outer(d_o, v, ds);
+        rt().run("attn_softmax_bwd", p.row_groups(), 16, f(probs), f(ds), f(tau), f(dtp), H, T);
+        p.apply(ds, k, dq);
+        p.apply_transposed(ds, q, dk);
+        p.apply_transposed(probs, d_o, dv);
+        rt().run("attn_dtau", g(H), kLocal, f(dtp), f(dtau), B, H, T);
+        done();
+        return;
+    }
     if (T * dh <= kAttLocal && T * T <= kAttLocal) {
         rt().run(
             "attn_bwd_wg",

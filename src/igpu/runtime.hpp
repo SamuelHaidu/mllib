@@ -56,6 +56,23 @@ public:
     // C[m, n] (+)= A[m, k] B^T with B stored [n, k]: transposes B into a reused temporary, then
     // the assembly gemm (falls back to the generic kernel when not aligned).
     void gemm_nt(Off a, Off b, Off c, int m, int n, int k, bool acc);
+    // One 16 x 32 output tile of a matrix product, for callers that pick the tiles themselves
+    // (batched or triangular products). Offsets in bytes, 16-byte aligned; strides in floats.
+    // Xe-LP runs threads in pairs that share one instruction stream, so tiles 2 i and 2 i + 1 must
+    // have the same loop length (inner): anything else computes garbage, and is rejected.
+    struct Tile {
+        Off a;
+        int lda;
+        Off b;
+        int ldb;
+        Off c;
+        int ldc;
+        int inner;  // length of the summed dimension
+    };
+    void gemm_tiles(const std::vector<Tile>& tiles);   // C = A B, inner a multiple of 16
+    void gemmt_tiles(const std::vector<Tile>& tiles);  // C = A^T B, inner a multiple of 4
+    // dst [cols, rows] = transpose of src [rows, cols].
+    void transpose(Off src, Off dst, int rows, int cols);
     // Generic strided GEMM: C(i,j) = beta C(i,j) + sum_p A(i,p) B(p,j), element strides.
     void gemm_generic(
         Off   a,

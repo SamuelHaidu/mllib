@@ -5,7 +5,7 @@ repositories and vendor this one: no experiment code, datasets or run directorie
 
 - Pure C++20 (clang >= 18, CMake, Ninja) on Linux and Windows; OS-specific code only in
   `src/platform.cpp`. No torch / ML libraries, except in scripts that
-  compare against PyTorch (`examples/llama`).
+  compare against PyTorch (`examples/llama`, `bench`).
 - Before finishing a change run `cmake --workflow --preset check` (format, build, tests, use from
   another project) and `cmake --workflow --preset asan`. `cmake --build --preset format` formats.
 - Every layer has a hand-written backward: add a `gradcheck` in `tests/test_layers.cpp`. Every

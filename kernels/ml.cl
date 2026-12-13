@@ -403,6 +403,53 @@ kernel void attn_bwd_kv(global float* A, uint q, uint tau, uint probs, uint dO, 
     }
 }
 
+// Softmax over the causal rows of a [B, H, T, T] table, in place, and its backward. One SIMD16
+// thread per row. The GEMMs around them work on 32-column blocks, so the rest of the diagonal's
+// block is set to 0 and everything right of it is left alone.
+#pragma OPENCL EXTENSION cl_intel_subgroups : enable
+#define ROW_THREAD __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(16, 1, 1)))
+#define LOAD16(at) as_float(intel_sub_group_block_read((global const uint*)(A + (at))))
+#define STORE16(at, v) intel_sub_group_block_write((global uint*)(A + (at)), as_uint(v))
+
+ROW_THREAD kernel void attn_softmax(global float* A, uint probs, uint tau, int H, int T) {
+    const int   id = get_group_id(0), i = id % T, l = get_sub_group_local_id();
+    const uint  p  = probs + id * T;
+    const int   n  = (i | 31) + 1;
+    const float th = A[tau + (id / T) % H];
+    float mx = -INFINITY;
+    for (int x = 0; x < n; x += 16) mx = fmax(mx, x + l <= i ? th * LOAD16(p + x) : -INFINITY);
+    mx = sub_group_reduce_max(mx);
+    float sum = 0.0f;
+    for (int x = 0; x < n; x += 16) {
+        const float e = x + l <= i ? exp(th * LOAD16(p + x) - mx) : 0.0f;
+        STORE16(p + x, e);
+        sum += e;
+    }
+    const float inv = 1.0f / sub_group_reduce_add(sum);
+    for (int x = 0; x < n; x += 16) STORE16(p + x, inv * LOAD16(p + x));
+}
+
+// ds holds dp on entry and tau ds on exit, ds = p (dp - sum p dp). The gradient of tau is
+// sum_j ds_j <q, k_j>; as tau <q, k_j> = log p_j + const and sum_j ds_j = 0, log p replaces <q, k_j>.
+ROW_THREAD kernel void attn_softmax_bwd(global float* A, uint probs, uint ds, uint tau, uint dtp, int H,
+                                        int T) {
+    const int   id = get_group_id(0), i = id % T;
+    const uint  p = probs + id * T, s = ds + id * T;
+    const int   n  = (i | 31) + 1;
+    const float th = A[tau + (id / T) % H];
+    float pdp = 0.0f;
+    for (int x = 0; x < n; x += 16) pdp = mad(LOAD16(p + x), LOAD16(s + x), pdp);
+    pdp = sub_group_reduce_add(pdp);
+    float dt = 0.0f;
+    for (int x = 0; x < n; x += 16) {
+        const float pj = LOAD16(p + x), dsj = pj * (LOAD16(s + x) - pdp);
+        dt += pj > 0.0f ? dsj * log(pj) : 0.0f;
+        STORE16(s + x, th * dsj);
+    }
+    dt = sub_group_reduce_add(dt);
+    if (get_sub_group_local_id() == 0) A[dtp + id] = dt / th;
+}
+
 // Attention, one 64-lane work-group per (b, h): the head's q, k, v (and do) rows are staged in
 // local memory (arrays of T * dh floats, passed as local arguments sized by the host), then lanes
 // split the (i, j) and (row, e) loops.

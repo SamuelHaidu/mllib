@@ -529,16 +529,55 @@ void Runtime::gemm_nt(Off a, Off b, Off c, int m, int n, int k, bool acc) {
         tr_tmp_       = allocate(bytes);
         tr_tmp_bytes_ = bytes;
     }
-    cl_kernel kk = kernel("transpose");
-    set_args(kk, 1, b / 4, tr_tmp_ / 4, n, k);
-    enqueue2(
-        kk,
-        static_cast<std::size_t>((k + 15) / 16 * 16),
-        static_cast<std::size_t>((n + 15) / 16 * 16),
-        16,
-        16
-    );
+    transpose(b, tr_tmp_, n, k);
     gemm(a, k, tr_tmp_, n, c, n, m, n, k, acc);
+}
+
+void Runtime::transpose(Off src, Off dst, int rows, int cols) {
+    const auto round16 = [](int n) {
+        return static_cast<std::size_t>((n + 15) / 16 * 16);
+    };
+    run2("transpose", round16(cols), round16(rows), 16, 16, src / 4, dst / 4, rows, cols);
+}
+
+namespace {
+void fill_job(Job& j, const Runtime::Tile& t, int steps) {
+    j.f[0] = t.a;
+    j.f[1] = static_cast<Off>(t.lda * 4);
+    j.f[2] = t.b;
+    j.f[3] = static_cast<Off>(t.ldb * 4);
+    j.f[4] = t.c;
+    j.f[5] = static_cast<Off>(t.ldc * 4);
+    j.f[6] = static_cast<Off>(steps);
+}
+
+void check_pairs(const std::vector<Runtime::Tile>& tiles) {
+    for (std::size_t i = 0; i + 1 < tiles.size(); i += 2) {
+        if (tiles[i].inner != tiles[i + 1].inner) {
+            throw std::runtime_error("igpu: paired GEMM tiles need the same inner length");
+        }
+    }
+}
+}  // namespace
+
+void Runtime::gemm_tiles(const std::vector<Tile>& tiles) {
+    check_pairs(tiles);
+    reserve_jobs(static_cast<std::uint32_t>(tiles.size()));
+    const std::uint32_t first = jobs_top_;
+    for (const Tile& t : tiles) {
+        fill_job(job(), t, t.inner / 16);
+    }
+    dispatch(Isa::Gemm, first, jobs_top_ - first);
+}
+
+void Runtime::gemmt_tiles(const std::vector<Tile>& tiles) {
+    check_pairs(tiles);
+    reserve_jobs(static_cast<std::uint32_t>(tiles.size()));
+    const std::uint32_t first = jobs_top_;
+    for (const Tile& t : tiles) {
+        fill_job(job(), t, t.inner / 4);
+    }
+    dispatch(Isa::Gemmt, first, jobs_top_ - first);
 }
 
 void Runtime::gemmt(Off a, int lda, Off b, int ldb, Off c, int ldc, int m, int k, int n, bool acc) {
