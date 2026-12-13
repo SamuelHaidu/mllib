@@ -41,7 +41,7 @@ struct Attention {
         )
                     .to(device);
         o       = output(x);
-        probs   = output({B, H, T, T});
+        probs   = output(ml::ops::attention_probs_shape(x, H));
         dq      = output(x);
         dk      = output(x);
         dv      = output(x);

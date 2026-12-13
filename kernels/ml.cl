@@ -320,29 +320,50 @@ kernel void stream_bwd(global float* A, uint h, uint y, uint alpha, uint out, ui
     }
 }
 
-// dst [N, Td, H, dd] = src [N, Ts, H, ds], cut or filled with zeros in the two sizes that differ.
-// causal: also zeros right of the diagonal. One thread per (n, row).
-ROW_THREAD kernel void resize(global float* A, uint src, uint dst, int H, int Ts, int ds, int Td, int dd,
-                              int causal) {
+// dst [N, Td, H, dd] = src [N, Ts, H, ds], cut or filled with zeros in the two sizes that differ. One
+// thread per (n, row).
+ROW_THREAD kernel void resize(global float* A, uint src, uint dst, int H, int Ts, int ds, int Td, int dd) {
     const int b = get_group_id(0) / Td, i = get_group_id(0) % Td, l = get_sub_group_local_id();
-    const int n = causal ? min(ds, i + 1) : ds;
     for (int h = 0; h < H; ++h) {
         const uint from = src + ((b * Ts + i) * H + h) * ds, to = dst + ((b * Td + i) * H + h) * dd;
         for (int e = 0; e < dd; e += 16) {
-            const float v = i < Ts && e < n ? LOAD16(from + e) : 0.0f;
-            store_lanes(A, to + e, e + l < n ? v : 0.0f, dd - e);
+            const float v = i < Ts && e < ds ? LOAD16(from + e) : 0.0f;
+            store_lanes(A, to + e, e + l < ds ? v : 0.0f, dd - e);
         }
     }
 }
 
-// Softmax over the causal rows of a [B, H, T, T] table, in place, and its backward. One SIMD16
-// thread per row. The GEMMs around them work on 32-column blocks, so the rest of the diagonal's
-// block is set to 0 and everything right of it is left alone.
-ROW_THREAD kernel void attn_softmax(global float* A, uint probs, uint tau, int H, int T) {
-    const int   id = get_group_id(0), i = id % T, l = get_sub_group_local_id();
-    const uint  p  = probs + id * T;
-    const int   n  = (i | 31) + 1;
-    const float th = A[tau + (id / T) % H];
+// dst [H, D, B, S] = src [B, T, H, dh], zero where the source has nothing; 16x16 tiles.
+kernel void transpose_heads(global float* A, uint src, uint dst, int B, int T, int H, int dh, int S, int D) {
+    local float t[16][17];
+    const int   c0 = get_group_id(0) * 16, r0 = get_group_id(1) * 16;
+    const int   lx = get_local_id(0), ly = get_local_id(1);
+    const int   b = r0 / S, i = r0 % S + ly, h = c0 / D, e = c0 % D + lx;
+    t[ly][lx] = i < T && e < dh ? A[src + ((b * T + i) * H + h) * dh + e] : 0.0f;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    A[dst + (c0 + ly) * B * S + r0 + lx] = t[lx][ly];
+}
+
+// Rows from .. T - 1 of every batch of y [B, T, W] = the first rows of src [B, 32, W].
+kernel void put_last_rows(global float* A, uint src, uint y, int T, int W, int from) {
+    const int c = get_global_id(0), r = get_global_id(1), n = T - from, b = r / n, i = r % n;
+    if (c < W) A[y + (b * T + from + i) * W + c] = A[src + (b * 32 + i) * W + c];
+}
+
+// Softmax over the causal rows of a [B, H, S, S] table that holds T x T scores, in place, and its
+// backward. One SIMD16 thread per row. The GEMMs around them read whole blocks of 32 (the last one
+// ends at T, see HeadProducts): what they read beyond the scores is set to 0, the rest is left alone.
+inline int scores_end(int i, int T, int S) { return i >= T - 32 ? S : (i | 31) + 1; }
+
+ROW_THREAD kernel void attn_softmax(global float* A, uint probs, uint tau, int H, int T, int S) {
+    const int   id = get_group_id(0), i = id % S, l = get_sub_group_local_id();
+    const uint  p  = probs + id * S;
+    const int   n  = scores_end(i, T, S);
+    if (i >= T) {
+        for (int x = 0; x < n; x += 16) STORE16(p + x, 0.0f);
+        return;
+    }
+    const float th = A[tau + (id / S) % H];
     float mx = -INFINITY;
     for (int x = 0; x < n; x += 16) mx = fmax(mx, x + l <= i ? th * LOAD16(p + x) : -INFINITY);
     mx = sub_group_reduce_max(mx);
@@ -359,22 +380,27 @@ ROW_THREAD kernel void attn_softmax(global float* A, uint probs, uint tau, int H
 // ds holds dp on entry and tau ds on exit, ds = p (dp - sum p dp). The gradient of tau is
 // sum_j ds_j <q, k_j>; as tau <q, k_j> = log p_j + const and sum_j ds_j = 0, log p replaces <q, k_j>.
 ROW_THREAD kernel void attn_softmax_bwd(global float* A, uint probs, uint ds, uint tau, uint dtp, int H,
-                                        int T) {
-    const int   id = get_group_id(0), i = id % T;
-    const uint  p = probs + id * T, s = ds + id * T;
-    const int   n  = (i | 31) + 1;
-    const float th = A[tau + (id / T) % H];
+                                        int T, int S) {
+    const int   id = get_group_id(0), i = id % S, l = get_sub_group_local_id();
+    const uint  p = probs + id * S, s = ds + id * S;
+    const int   n  = scores_end(i, T, S);
+    if (i >= T) {
+        for (int x = 0; x < n; x += 16) STORE16(s + x, 0.0f);
+        if (l == 0) A[dtp + id] = 0.0f;
+        return;
+    }
+    const float th = A[tau + (id / S) % H];
     float pdp = 0.0f;
-    for (int x = 0; x < n; x += 16) pdp = mad(LOAD16(p + x), LOAD16(s + x), pdp);
+    for (int x = 0; x < n; x += 16) pdp += x + l <= i ? LOAD16(p + x) * LOAD16(s + x) : 0.0f;
     pdp = sub_group_reduce_add(pdp);
     float dt = 0.0f;
     for (int x = 0; x < n; x += 16) {
-        const float pj = LOAD16(p + x), dsj = pj * (LOAD16(s + x) - pdp);
+        const float pj = LOAD16(p + x), dsj = x + l <= i ? pj * (LOAD16(s + x) - pdp) : 0.0f;
         dt += pj > 0.0f ? dsj * log(pj) : 0.0f;
         STORE16(s + x, th * dsj);
     }
     dt = sub_group_reduce_add(dt);
-    if (get_sub_group_local_id() == 0) A[dtp + id] = dt / th;
+    if (l == 0) A[dtp + id] = dt / th;
 }
 
 // Attention, one 64-lane work-group per (b, h): the head's q, k, v (and do) rows are staged in

@@ -384,6 +384,15 @@ void stream_update_bwd(
     );
 }
 
+Shape attention_probs_shape(const Shape& q, std::int64_t heads, int window) {
+    ML_CHECK(q.rank() == 3, "attention_probs_shape: expected [B, T, H dh], got " + q.str());
+    if (window > 0) {
+        return {q[0], heads, q[1], window};
+    }
+    const std::int64_t side = (q[1] + 31) / 32 * 32;
+    return {q[0], heads, side, side};
+}
+
 void attention_fwd(
     const Tensor& q,
     const Tensor& k,
@@ -399,10 +408,10 @@ void attention_fwd(
     same_shape(q, o, "attention_fwd");
     const Seq s = seq_dims(q, tau, "attention_fwd");
     ML_CHECK(window >= 0, "attention_fwd: window must be >= 0");
-    const int band = window > 0 ? window : s.T;  // probs [B, H, T, window] when banded
     ML_CHECK(
-        probs.numel() == std::int64_t{s.B} * s.H * s.T * band,
-        "attention_fwd: probs must be [B, H, T, " + std::string(window > 0 ? "window" : "T") + "]"
+        probs.numel() == attention_probs_shape(q.shape(), s.H, window).numel(),
+        "attention_fwd: probs must have the shape of attention_probs_shape, got "
+            + probs.shape().str()
     );
     // pairs per (b, h): T (T + 1) / 2 causal, about T W banded; per pair: qk dot, exp, pv axpy
     const double pairs = window > 0 ? dbl(s.B) * s.H * s.T * std::min(window, s.T)

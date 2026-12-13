@@ -43,9 +43,8 @@ void LlamaBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     Tensor       k  = ctx.ws->take(s);
     ops::rope_fwd(qp, q, o_.heads, o_.rope_theta);
     ops::rope_fwd(kp, k, o_.heads, o_.rope_theta);
-    const std::int64_t keys  = o_.window > 0 ? o_.window : s[1];
-    Tensor             probs = ctx.ws->take({s[0], o_.heads, s[1], keys});
-    Tensor             att   = ctx.ws->take(s);
+    Tensor probs = ctx.ws->take(ops::attention_probs_shape(s, o_.heads, o_.window));
+    Tensor att   = ctx.ws->take(s);
     ops::attention_fwd(q, k, v, scale_->value, att, probs, o_.window);
     const Tensor m = (*o_proj_)(att, ctx);
     if (ffn_ == nullptr) {

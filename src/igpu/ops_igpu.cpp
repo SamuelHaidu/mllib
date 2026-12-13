@@ -327,32 +327,78 @@ void stream_update_bwd(
 
 namespace {
 
+int round_up(int n, int multiple) {
+    return (n + multiple - 1) / multiple * multiple;
+}
+
 // Causal attention as batched matrix products on the assembly GEMMs, as PyTorch does it, but
-// computing only the 16 x 32 tiles on or below the diagonal. Tables are [B, H, T, T]; entries right
-// of the diagonal's 32 x 32 block are never written nor read. Sums are trimmed to whole blocks of
-// 32 rows, so the two tiles of a thread pair always have the same length (Runtime::Tile).
+// computing only the 16 x 32 tiles on or below the diagonal.
+//
+// Any T >= 32 and any dh >= 32 that is a multiple of 4 (block messages need 16-byte alignment) run
+// without copying q, k, v or the results to padded buffers. A last tile that would not fit is moved
+// back until it does, and recomputes a few entries of its neighbour:
+//
+//     dh = 48:  [ 0 .. 31 ]
+//                     [ 16 .. 47 ]
+//
+// Sums are rounded up to what the kernels can do. The extra terms are 0 because one factor is: the
+// table beyond its T x T scores, or the transposed input. The other factor is whatever follows in
+// memory, which exists except after the last batch; that batch is then read from a copy that ends
+// in zeros (Source). Sums also stop at whole blocks of 32 rows, so the two tiles of a thread pair
+// always have the same length (Runtime::Tile).
 struct HeadProducts {
     int B, T, H, dh;
+    int S = round_up(T, 32);   // side of a table: ops::attention_probs_shape
+    int D = round_up(dh, 16);  // length of the sums over dh
+    int W = H * dh;
 
-    static bool fits(int T, int dh) { return T % 32 == 0 && dh % 32 == 0; }
+    using Tiles = std::vector<Runtime::Tile>;
+
+    struct Source {
+        const Tensor& x;     // [B, T, W]
+        Tensor        last;  // its last batch followed by zeros, or undefined
+    };
+
+    static bool fits(int T, int dh) { return T >= 32 && dh >= 32 && dh % 4 == 0; }
+
+    Source source(const Tensor& x, bool reads_past_end) const {
+        if (!reads_past_end) {
+            return {x, {}};
+        }
+        const int           rows = S + 1;  // sums over dh run into the next row
+        const std::uint32_t from = f(x) + static_cast<std::uint32_t>(std::int64_t{B - 1} * T * W);
+        Tensor              last = temp(std::int64_t{rows} * W);
+        rt().run("resize", g(rows) * 16, 16, from, f(last), 1, T, W, rows, W);
+        return {x, last};
+    }
 
     Off table(const Tensor& t, int b, int h, int row, int col) const {
-        const std::int64_t at = (((std::int64_t{b} * H + h) * T + row) * T) + col;
+        const std::int64_t at = (((std::int64_t{b} * H + h) * S + row) * S) + col;
         return t.arena_offset() + static_cast<Off>(at * 4);
     }
-    Off rows(const Tensor& x, int b, int h, int row, int col) const {  // x [B, T, H dh]
-        const std::int64_t at = ((std::int64_t{b} * T + row) * H + h) * dh + col;
+    Off rows(const Tensor& x, int b, int h, int row, int col) const {  // x [B, T, W]
+        const std::int64_t at = ((std::int64_t{b} * T + row) * W) + (h * dh) + col;
         return x.arena_offset() + static_cast<Off>(at * 4);
     }
+    Off rows(const Source& s, int b, int h, int row, int col) const {
+        return s.last.defined() && b == B - 1 ? rows(s.last, 0, h, row, col)
+                                              : rows(s.x, b, h, row, col);
+    }
+
+    // tile(list, b, h, row, col, end) for every 16 x 32 tile of every head, 32 rows at a time. The
+    // last 32 rows (end) and the last 32 columns are moved back to end at T and at `columns`.
     template <class F>
-    std::vector<Runtime::Tile> tiles(int columns, F tile) const {
-        std::vector<Runtime::Tile> out;
-        out.reserve(static_cast<std::size_t>(B * H * (T / 16) * (columns / 32)));
+    Tiles tiles(int columns, F tile) const {
+        Tiles out;
+        out.reserve(g(std::int64_t{B} * H * (S / 16) * (round_up(columns, 32) / 32)));
         for (int b = 0; b < B; ++b) {
             for (int h = 0; h < H; ++h) {
-                for (int row = 0; row < T; row += 16) {
-                    for (int col = 0; col < columns; col += 32) {
-                        tile(out, b, h, row, col);
+                for (int block = 0; block < T; block += 32) {
+                    const int top = std::min(block, T - 32);
+                    for (const int row : {top, top + 16}) {
+                        for (int col = 0; col < columns; col += 32) {
+                            tile(out, b, h, row, std::min(col, columns - 32), block + 32 >= T);
+                        }
                     }
                 }
             }
@@ -360,104 +406,120 @@ struct HeadProducts {
         return out;
     }
 
-    // table = x y^T
-    void outer(const Tensor& x, const Tensor& y, const Tensor& out) const {
-        const Tensor yt = temp(y.numel());  // [H dh, B T]
-        rt().transpose(y.arena_offset(), yt.arena_offset(), B * T, H * dh);
-        rt().gemm_tiles(tiles(T, [&](auto& list, int b, int h, int row, int col) {
+    Tensor transposed(const Tensor& x) const {  // [H, D, B, S]
+        Tensor xt = temp(std::int64_t{H} * D * B * S);
+        rt().run2("transpose_heads", g(H * D), g(B * S), 16, 16, f(x), f(xt), B, T, H, dh, S, D);
+        return xt;
+    }
+
+    // table = x y^T, given yt = transposed(y)
+    void outer(const Source& x, const Tensor& yt, const Tensor& out) const {
+        rt().gemm_tiles(tiles(S, [&](Tiles& list, int b, int h, int row, int col, bool) {
             if (col > row + 15) {
                 return;  // masked
             }
-            const std::int64_t at = (std::int64_t{h} * dh * B * T) + (std::int64_t{b} * T) + col;
+            const std::int64_t at = ((std::int64_t{h} * D * B + b) * S) + col;
             list.push_back(
                 {rows(x, b, h, row, 0),
-                 H * dh,
+                 W,
                  yt.arena_offset() + static_cast<Off>(at * 4),
-                 B * T,
+                 B * S,
                  table(out, b, h, row, col),
-                 T,
-                 dh}
+                 S,
+                 D}
             );
         }));
     }
-    // y = table x: row i sums over j up to the end of its diagonal block
-    void apply(const Tensor& t, const Tensor& x, const Tensor& y) const {
-        rt().gemm_tiles(tiles(dh, [&](auto& list, int b, int h, int row, int col) {
+    // y = table x: row i sums over j up to the end of its block
+    void apply(const Tensor& t, const Source& x, const Tensor& y) const {
+        rt().gemm_tiles(tiles(dh, [&](Tiles& list, int b, int h, int row, int col, bool end) {
             list.push_back(
                 {table(t, b, h, row, 0),
-                 T,
+                 S,
                  rows(x, b, h, 0, col),
-                 H * dh,
+                 W,
                  rows(y, b, h, row, col),
-                 H * dh,
-                 (row | 31) + 1}
+                 W,
+                 end ? round_up(T, 16) : (row | 31) + 1}
             );
         }));
     }
-    // y = table^T x: row j sums over i from the start of its diagonal block
-    void apply_transposed(const Tensor& t, const Tensor& x, const Tensor& y) const {
-        rt().gemmt_tiles(tiles(dh, [&](auto& list, int b, int h, int row, int col) {
-            const int from = row / 32 * 32;
+    // y = table^T x: row j sums over i from the start of its block
+    void apply_transposed(const Tensor& t, const Source& x, const Tensor& y) const {
+        // Column T - 32 of the table is only aligned if T is a multiple of 4. Otherwise the last
+        // block starts at S - 32, and as its rows end beyond T they are computed aside.
+        const bool   aside = T % 4 != 0;
+        const Tensor last  = aside ? temp(std::int64_t{B} * 32 * W) : Tensor{};
+        rt().gemmt_tiles(tiles(dh, [&](Tiles& list, int b, int h, int row, int col, bool end) {
+            int from = row / 32 * 32;
+            Off to   = rows(y, b, h, row, col);
+            if (end) {
+                const int second = row - (T - 32);  // 0 or 16
+                from             = aside ? S - 32 : T - 32;
+                row              = from + second;
+                if (aside) {
+                    const std::int64_t at = ((std::int64_t{b} * 32 + second) * W) + (h * dh) + col;
+                    to                    = last.arena_offset() + static_cast<Off>(at * 4);
+                }
+            }
             list.push_back(
                 {table(t, b, h, from, row),
-                 T,
+                 S,
                  rows(x, b, h, from, col),
-                 H * dh,
-                 rows(y, b, h, row, col),
-                 H * dh,
-                 T - from}
+                 W,
+                 to,
+                 W,
+                 round_up(T, 4) - from}
             );
         }));
+        if (aside) {
+            const int from = S - 32;
+            rt().run2(
+                "put_last_rows",
+                g(round_up(W, 16)),
+                g(B * (T - from)),
+                16,
+                1,
+                f(last),
+                f(y),
+                T,
+                W,
+                from
+            );
+        }
     }
-    std::size_t row_groups() const { return g(std::int64_t{B} * H * T * 16); }
+
+    void softmax(const Tensor& t, const Tensor& tau) const {
+        rt().run("attn_softmax", row_threads(), 16, f(t), f(tau), H, T, S);
+    }
+    void softmax_bwd(const Tensor& probs, const Tensor& ds, const Tensor& tau, const Tensor& dtp)
+        const {
+        rt().run("attn_softmax_bwd", row_threads(), 16, f(probs), f(ds), f(tau), f(dtp), H, T, S);
+    }
+    std::size_t row_threads() const { return g(std::int64_t{B} * H * S * 16); }
 };
 
-// Short sequences that would need padding are faster in one work-group per head, with everything in
-// local memory.
+// The shortest sequences are faster in one work-group per head, with everything in local memory.
+// Measured with bench/attention: the products win from about T T dh = 12000 on.
 bool tiny(int T, int dh) {
-    return !HeadProducts::fits(T, dh) && T <= 32 && T * dh <= 1024;
+    return !HeadProducts::fits(T, dh) && T <= 32 && T * dh <= 1024 && T * T * dh <= 10240;
 }
 
-int round32(int n) {
-    return (n + 31) / 32 * 32;
-}
+// Other sizes HeadProducts cannot run get heads padded with zeros. Extra tokens come last, so the
+// causal mask hides them; extra head columns add nothing to a dot product.
+struct PaddedHeads {
+    int B, T, H, dh;
+    int T2  = std::max(T, 32);
+    int dh2 = std::max(round_up(dh, 4), 32);
 
-// Copies [N, Ts, H, ds] to [N, Td, H, dd], dropping or zeroing what does not exist in the other.
-void resize(
-    const Tensor& src,
-    const Tensor& dst,
-    int           N,
-    int           H,
-    int           Ts,
-    int           ds,
-    int           Td,
-    int           dd,
-    bool          causal = false
-) {
-    const std::size_t rows = g(std::int64_t{N} * Td);
-    rt().run("resize", rows * 16, 16, f(src), f(dst), H, Ts, ds, Td, dd, causal ? 1 : 0);
-}
-
-// Attention sizes that are not multiples of 32 run padded with zeros. Extra tokens come last, so
-// the causal mask hides them; extra head columns add nothing to a dot product.
-struct Padding {
-    int B, T, H, dh, T2 = round32(T), dh2 = round32(dh);
-
-    Tensor heads(const Tensor& x) const {  // [B, T, H, dh] -> padded
-        Tensor y = temp(std::int64_t{B} * T2 * H * dh2);
-        resize(x, y, B, H, T, dh, T2, dh2);
+    Tensor empty() const { return temp(std::int64_t{B} * T2 * H * dh2); }
+    Tensor pad(const Tensor& x) const {
+        Tensor y = empty();
+        rt().run("resize", g(std::int64_t{B} * T2) * 16, 16, f(x), f(y), H, T, dh, T2, dh2);
         return y;
     }
-    Tensor table(const Tensor& x) const {  // [B H, T, T] -> padded
-        Tensor y = empty_table();
-        resize(x, y, B * H, 1, T, T, T2, T2);
-        return y;
-    }
-    Tensor empty_heads() const { return temp(std::int64_t{B} * T2 * H * dh2); }
-    Tensor empty_table() const { return temp(std::int64_t{B} * H * T2 * T2); }
-    void   cut_heads(const Tensor& y, const Tensor& x) const { resize(y, x, B, H, T2, dh2, T, dh); }
-    void   cut_table(const Tensor& y, const Tensor& x) const {
-        resize(y, x, B * H, 1, T2, T2, T, T, /*causal=*/true);
+    void cut(const Tensor& y, const Tensor& x) const {
+        rt().run("resize", g(std::int64_t{B} * T) * 16, 16, f(y), f(x), H, T2, dh2, T, dh);
     }
 };
 
@@ -546,18 +608,18 @@ void attention_fwd(
         return;
     }
     if (!HeadProducts::fits(T, dh)) {
-        const Padding p{B, T, H, dh};
-        Tensor        out = p.empty_heads(), table = p.empty_table();
-        attention_fwd(p.heads(q), p.heads(k), p.heads(v), tau, out, table, B, p.T2, H, p.dh2, 0);
-        p.cut_heads(out, o);
-        p.cut_table(table, probs);
+        const PaddedHeads p{B, T, H, dh};
+        Tensor            out = p.empty();
+        attention_fwd(p.pad(q), p.pad(k), p.pad(v), tau, out, probs, B, p.T2, H, p.dh2, 0);
+        p.cut(out, o);
         done();
         return;
     }
     const HeadProducts p{B, T, H, dh};
-    p.outer(q, k, probs);
-    rt().run("attn_softmax", p.row_groups(), 16, f(probs), f(tau), H, T);
-    p.apply(probs, v, o);
+    const auto         xq = p.source(q, dh % 16 != 0), xv = p.source(v, T % 16 != 0);
+    p.outer(xq, p.transposed(k), probs);
+    p.softmax(probs, tau);
+    p.apply(probs, xv, o);
     done();
 }
 
@@ -680,15 +742,15 @@ void attention_bwd(
         return;
     }
     if (!HeadProducts::fits(T, dh) && !tiny(T, dh)) {
-        const Padding p{B, T, H, dh};
-        Tensor        q2 = p.empty_heads(), k2 = p.empty_heads(), v2 = p.empty_heads();
+        const PaddedHeads p{B, T, H, dh};
+        Tensor            q2 = p.empty(), k2 = p.empty(), v2 = p.empty();
         attention_bwd(
-            p.heads(q),
-            p.heads(k),
-            p.heads(v),
+            p.pad(q),
+            p.pad(k),
+            p.pad(v),
             tau,
-            p.table(probs),
-            p.heads(d_o),
+            probs,
+            p.pad(d_o),
             q2,
             k2,
             v2,
@@ -699,15 +761,15 @@ void attention_bwd(
             p.dh2,
             0
         );
-        p.cut_heads(q2, dq);
-        p.cut_heads(k2, dk);
-        p.cut_heads(v2, dv);
+        p.cut(q2, dq);
+        p.cut(k2, dk);
+        p.cut(v2, dv);
         done();
         return;
     }
-    Tensor ds  = temp(rows * T);
-    Tensor dtp = temp(rows);
     if (tiny(T, dh)) {
+        Tensor ds  = temp(rows * T);
+        Tensor dtp = temp(rows);
         rt().run(
             "attn_bwd_wg",
             static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 64,
@@ -738,12 +800,16 @@ void attention_bwd(
         return;
     }
     const HeadProducts p{B, T, H, dh};
-    p.outer(d_o, v, ds);
-    rt().run("attn_softmax_bwd", p.row_groups(), 16, f(probs), f(ds), f(tau), f(dtp), H, T);
-    p.apply(ds, k, dq);
-    p.apply_transposed(ds, q, dk);
-    p.apply_transposed(probs, d_o, dv);
-    rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, T);
+    const Tensor       ds  = temp(std::int64_t{B} * H * p.S * p.S);
+    const Tensor       dtp = temp(std::int64_t{B} * H * p.S);
+    const auto         xq = p.source(q, T % 4 != 0), xk = p.source(k, T % 16 != 0);
+    const auto         xo = p.source(d_o, T % 4 != 0 || dh % 16 != 0);
+    p.outer(xo, p.transposed(v), ds);
+    p.softmax_bwd(probs, ds, tau, dtp);
+    p.apply(ds, xk, dq);
+    p.apply_transposed(ds, xq, dk);
+    p.apply_transposed(probs, xo, dv);
+    rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, p.S);
     done();
 }
 

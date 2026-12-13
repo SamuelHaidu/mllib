@@ -97,7 +97,7 @@ Head attend(
     const Shape& s = q.shape();
     Tensor       a = ctx.ws->take(s);
     Head         r;
-    r.probs = ctx.ws->take({s[0], heads, s[1], window > 0 ? window : s[1]});  // banded if windowed
+    r.probs = ctx.ws->take(ops::attention_probs_shape(s, heads, window));
     ops::attention_fwd(q, k, v, tau, a, r.probs, window);
     r.unit = ctx.ws->take(s);  // heads concatenated: norm up to sqrt(H) -> unit
     r.inv  = ctx.ws->take({s[0] * s[1]});

@@ -86,7 +86,12 @@ void stream_update_bwd(
     Tensor&       dalpha
 );
 
-// Causal attention on [B, T, H * dh]. window = 0: all earlier tokens, probs [B, H, T, T].
+// Shape of the attention probabilities of q [B, T, H * dh], which attention_fwd keeps for
+// attention_bwd. window = 0: [B, H, S, S], S = T rounded up to a multiple of 32; how the T x T
+// entries lie in it is up to the device. window > 0: [B, H, T, window].
+Shape attention_probs_shape(const Shape& q, std::int64_t heads, int window = 0);
+
+// Causal attention on [B, T, H * dh]. window = 0: all earlier tokens.
 // window > 0: token i attends to the last `window` tokens (i - window, i], banded: probs
 // [B, H, T, window] (entry w of row i = key i - window + 1 + w), memory and work O(T window).
 void attention_fwd(

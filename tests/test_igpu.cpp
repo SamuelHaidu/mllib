@@ -210,23 +210,6 @@ void ops_match() {
         }
     );
     same(
-        "attention fwd + bwd",
-        {rnd({2, 6, 8}, 23),
-         rnd({2, 6, 8}, 24),
-         rnd({2, 6, 8}, 25),
-         rnd({2}, 26, 1, 4),
-         rnd({2, 6, 8}, 27),
-         rnd({2}, 28)},
-        {{2, 6, 8}, {2, 2, 6, 6}, {2, 6, 8}, {2, 6, 8}, {2, 6, 8}},
-        [](auto& in, auto& out) {
-            o::attention_fwd(in[0], in[1], in[2], in[3], out[0], out[1]);
-            o::attention_bwd(
-                in[0], in[1], in[2], in[3], out[1], in[4], out[2], out[3], out[4], in[5]
-            );
-            return 0.0;
-        }
-    );
-    same(
         "attention fwd + bwd, window 3",
         {rnd({2, 7, 8}, 70),
          rnd({2, 7, 8}, 71),
@@ -244,40 +227,41 @@ void ops_match() {
             return 0.0;
         }
     );
-    same(
-        "attention fwd + bwd, T 128 (long-sequence kernels)",
-        {rnd({2, 128, 128}, 81),
-         rnd({2, 128, 128}, 82),
-         rnd({2, 128, 128}, 83),
-         rnd({4}, 84, 1, 4),
-         rnd({2, 128, 128}, 85),
-         rnd({4}, 86)},
-        {{2, 128, 128}, {2, 4, 128, 128}, {2, 128, 128}, {2, 128, 128}, {2, 128, 128}},
-        [](auto& in, auto& out) {
-            o::attention_fwd(in[0], in[1], in[2], in[3], out[0], out[1]);
-            o::attention_bwd(
-                in[0], in[1], in[2], in[3], out[1], in[4], out[2], out[3], out[4], in[5]
-            );
-            return 0.0;
-        }
-    );
-    same(
-        "attention fwd + bwd, T 45, head 20 (padded)",
-        {rnd({2, 45, 60}, 93),
-         rnd({2, 45, 60}, 94),
-         rnd({2, 45, 60}, 95),
-         rnd({3}, 96, 1, 4),
-         rnd({2, 45, 60}, 97),
-         rnd({3}, 98)},
-        {{2, 45, 60}, {2, 3, 45, 45}, {2, 45, 60}, {2, 45, 60}, {2, 45, 60}},
-        [](auto& in, auto& out) {
-            o::attention_fwd(in[0], in[1], in[2], in[3], out[0], out[1]);
-            o::attention_bwd(
-                in[0], in[1], in[2], in[3], out[1], in[4], out[2], out[3], out[4], in[5]
-            );
-            return 0.0;
-        }
-    );
+    // The last tiles of a head overlap: every remainder of T and dh by 4, 16 and 32 matters. The
+    // layout of probs is the device's own, so it is not compared.
+    struct Heads {
+        std::int64_t B, T, H, dh;
+    };
+    for (const Heads& a :
+         {Heads{2, 6, 2, 4},
+          {2, 20, 2, 64},
+          {2, 32, 2, 64},
+          {3, 33, 2, 32},
+          {2, 40, 3, 48},
+          {2, 45, 3, 20},
+          {1, 50, 2, 33},
+          {2, 100, 2, 100},
+          {2, 128, 4, 32},
+          {3, 250, 2, 36}}) {
+        const Shape       x{a.B, a.T, a.H * a.dh};
+        const std::string name =
+            "attention fwd + bwd, T " + std::to_string(a.T) + " head " + std::to_string(a.dh);
+        same(
+            name.c_str(),
+            {rnd(x, 81), rnd(x, 82), rnd(x, 83), rnd({a.H}, 84, 0.1F, 1), rnd(x, 85), rnd({a.H}, 86)
+            },
+            {x, x, x, x},
+            [&](auto& in, auto& out) {
+                Tensor probs =
+                    Tensor::empty(o::attention_probs_shape(x, a.H), ml::DType::F32, in[0].device());
+                o::attention_fwd(in[0], in[1], in[2], in[3], out[0], probs);
+                o::attention_bwd(
+                    in[0], in[1], in[2], in[3], probs, in[4], out[1], out[2], out[3], in[5]
+                );
+                return 0.0;
+            }
+        );
+    }
     same(
         "banded attention fwd + bwd, T 1024, window 64",
         {rnd({2, 1024, 64}, 87),
