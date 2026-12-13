@@ -929,6 +929,76 @@ void rglru_bwd(
     done();
 }
 
+void gated_rglru_fwd(
+    const ops::GatedRglru& x, Tensor& h, Tensor& last, Tensor& z, int B, int T, int d
+) {
+    rt().run(
+        "gated_rglru_fwd",
+        g(std::int64_t{B} * ((d + 15) / 16) * 16),
+        16,
+        f(x.u),
+        f(x.i),
+        f(x.r),
+        f(x.o),
+        f(x.bi),
+        f(x.br),
+        f(x.bo),
+        f(x.nu),
+        f(x.h0),
+        f(h),
+        f(last),
+        f(z),
+        B,
+        T,
+        d,
+        x.c
+    );
+    done();
+}
+
+void gated_rglru_bwd(
+    const ops::GatedRglru& x,
+    const Tensor&          h,
+    const Tensor&          dz,
+    ops::GatedRglruGrads&  grad,
+    int                    B,
+    int                    T,
+    int                    d
+) {
+    const Tensor part = temp(std::int64_t{4} * B * d);
+    rt().run(
+        "gated_rglru_bwd",
+        g(std::int64_t{B} * ((d + 15) / 16) * 16),
+        16,
+        f(x.u),
+        f(x.i),
+        f(x.r),
+        f(x.o),
+        f(x.bi),
+        f(x.br),
+        f(x.bo),
+        f(x.nu),
+        f(x.h0),
+        f(h),
+        f(dz),
+        f(grad.u),
+        f(grad.i),
+        f(grad.r),
+        f(grad.o),
+        f(part),
+        B,
+        T,
+        d,
+        x.c
+    );
+    std::uint32_t from = f(part);
+    for (const Tensor* out : {&grad.nu, &grad.bi, &grad.br, &grad.bo}) {
+        rt().run("col_part_sum", g(d), kLocal, from, f(*out), B, d);
+        from += static_cast<std::uint32_t>(std::int64_t{B} * d);
+    }
+    done();
+}
+
 void crglru_fwd(
     const Tensor& v,
     const Tensor& r,

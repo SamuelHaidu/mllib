@@ -871,6 +871,69 @@ kernel void col_part_sum(global float* A, uint part, uint out, int B, int d) {  
     A[out + ch] += s;
 }
 
+// The RG-LRU with its gates (see ops.hpp): one thread per (b, 16 channels) walks along T. Done as
+// separate kernels, the same work reads and writes memory three times as much.
+inline float logistic1(float x) { return 1.0f / (1.0f + exp(-x)); }
+
+ROW_THREAD kernel void gated_rglru_fwd(global float* A, uint u, uint pi, uint pr, uint po, uint bi, uint br,
+                                       uint bo, uint nu, uint h0, uint h, uint last, uint z, int B, int T,
+                                       int d, float c) {
+    const int   id = get_group_id(0), parts = (d + 15) / 16, b = id / parts, e = id % parts * 16;
+    const int   lanes = d - e;
+    const float k = c * exp(LOAD16(nu + e));
+    const float vi = LOAD16(bi + e), vr = LOAD16(br + e), vo = LOAD16(bo + e);
+    float       s = LOAD16(h0 + b * d + e);
+    for (int t = 0; t < T; ++t) {
+        const uint  at = (b * T + t) * d + e;
+        const float a = exp(-k * logistic1(LOAD16(pr + at) + vr));
+        const float v = logistic1(LOAD16(pi + at) + vi) * LOAD16(u + at);
+        s = mad(a, s, sqrt(fmax(1.0f - a * a, 0.0f)) * v);
+        store_lanes(A, h + at, s, lanes);
+        store_lanes(A, z + at, s * logistic1(LOAD16(po + at) + vo), lanes);
+    }
+    store_lanes(A, last + b * d + e, s, lanes);
+}
+
+// part [4, B, d]: the gradients of nu, bi, br and bo of each batch (summed by col_part_sum). Reads
+// everything of a step before writing it, so the outputs may overwrite dz, u and the logits.
+ROW_THREAD kernel void gated_rglru_bwd(global float* A, uint u, uint pi, uint pr, uint po, uint bi, uint br,
+                                       uint bo, uint nu, uint h0, uint h, uint dz, uint du, uint dpi,
+                                       uint dpr, uint dpo, uint part, int B, int T, int d, float c) {
+    const int   id = get_group_id(0), parts = (d + 15) / 16, b = id / parts, e = id % parts * 16;
+    const int   lanes = d - e;
+    const float k = c * exp(LOAD16(nu + e));
+    const float vi = LOAD16(bi + e), vr = LOAD16(br + e), vo = LOAD16(bo + e);
+    float       g = 0.0f, a_next = 0.0f, sum_nu = 0.0f, sum_i = 0.0f, sum_r = 0.0f, sum_o = 0.0f;
+    float       ht = LOAD16(h + (b * T + T - 1) * d + e);
+    for (int t = T - 1; t >= 0; --t) {
+        const uint  at = (b * T + t) * d + e;
+        const float prev = t > 0 ? LOAD16(h + at - d) : LOAD16(h0 + b * d + e);
+        const float gi = logistic1(LOAD16(pi + at) + vi), gr = logistic1(LOAD16(pr + at) + vr);
+        const float go = logistic1(LOAD16(po + at) + vo), y = LOAD16(dz + at), ut = LOAD16(u + at);
+        const float a = exp(-k * gr), beta = sqrt(fmax(1.0f - a * a, 1e-12f));
+        g      = mad(a_next, g, go * y);
+        a_next = a;
+        const float da = g * (prev - (a / beta) * gi * ut), dv = beta * g;
+        const float di = dv * ut * gi * (1.0f - gi);
+        const float dr = -k * a * da * gr * (1.0f - gr);
+        const float d_o = y * ht * go * (1.0f - go);
+        store_lanes(A, du + at, dv * gi, lanes);
+        store_lanes(A, dpi + at, di, lanes);
+        store_lanes(A, dpr + at, dr, lanes);
+        store_lanes(A, dpo + at, d_o, lanes);
+        sum_nu = mad(-k * gr * a, da, sum_nu);
+        sum_i += di;
+        sum_r += dr;
+        sum_o += d_o;
+        ht = prev;
+    }
+    const uint p = part + b * d + e;
+    store_lanes(A, p, sum_nu, lanes);
+    store_lanes(A, p + B * d, sum_i, lanes);
+    store_lanes(A, p + 2 * B * d, sum_r, lanes);
+    store_lanes(A, p + 3 * B * d, sum_o, lanes);
+}
+
 kernel void embed_fwd(global float* A, uint ids, uint w, uint y, int n, int d, int vocab) {
     const int id = get_global_id(0);
     if (id >= n * d) return;

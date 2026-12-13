@@ -787,6 +787,74 @@ void rglru_bwd(
     }
 }
 
+namespace {
+float logistic(float x) {
+    return 1.0F / (1.0F + std::exp(-x));
+}
+}  // namespace
+
+void gated_rglru_fwd(const GatedRglruArgs& x, float* h, float* last, float* out) {
+    for (int b = 0; b < x.B; ++b) {
+        for (int ch = 0; ch < x.d; ++ch) {
+            const float k = x.c * std::exp(x.nu[ch]);
+            float       s = x.h0[z(b) * z(x.d) + z(ch)];
+            for (int t = 0; t < x.T; ++t) {
+                const std::size_t at = (z(b) * z(x.T) + z(t)) * z(x.d) + z(ch);
+                const float       a  = std::exp(-k * logistic(x.r[at] + x.br[ch]));
+                const float       v  = logistic(x.i[at] + x.bi[ch]) * x.u[at];
+                s                    = (a * s) + (std::sqrt(std::max(1.0F - (a * a), 0.0F)) * v);
+                h[at]                = s;
+                out[at]              = logistic(x.o[at] + x.bo[ch]) * s;
+            }
+            last[z(b) * z(x.d) + z(ch)] = s;
+        }
+    }
+}
+
+void gated_rglru_bwd(
+    const GatedRglruArgs& x, const float* h, const float* dz, const GatedRglruGradArgs& grad
+) {
+    // g = dL/dh_t = go dz + a_{t+1} g_{t+1}, then as in rglru_bwd with v = gi u
+    for (int ch = 0; ch < x.d; ++ch) {
+        const float k   = x.c * std::exp(x.nu[ch]);
+        double      dnu = 0, dbi = 0, dbr = 0, dbo = 0;
+        for (int b = 0; b < x.B; ++b) {
+            float g      = 0;
+            float a_next = 0;
+            for (int t = x.T - 1; t >= 0; --t) {
+                const std::size_t at   = (z(b) * z(x.T) + z(t)) * z(x.d) + z(ch);
+                const float       gi   = logistic(x.i[at] + x.bi[ch]);
+                const float       gr   = logistic(x.r[at] + x.br[ch]);
+                const float       go   = logistic(x.o[at] + x.bo[ch]);
+                const float       y    = dz[at];
+                const float       u    = x.u[at];
+                const float       a    = std::exp(-k * gr);
+                const float       beta = std::sqrt(std::max(1.0F - (a * a), 1e-12F));
+                g                      = (go * y) + (a_next * g);
+                a_next                 = a;
+                const float prev       = t > 0 ? h[at - z(x.d)] : x.h0[z(b) * z(x.d) + z(ch)];
+                const float da         = g * (prev - ((a / beta) * gi * u));
+                const float dv         = beta * g;
+                const float di         = dv * u * gi * (1.0F - gi);
+                const float dr         = -k * a * da * gr * (1.0F - gr);
+                const float d_o        = y * h[at] * go * (1.0F - go);
+                grad.u[at]             = dv * gi;
+                grad.i[at]             = di;
+                grad.r[at]             = dr;
+                grad.o[at]             = d_o;
+                dnu += static_cast<double>(-k * gr * a * da);
+                dbi += static_cast<double>(di);
+                dbr += static_cast<double>(dr);
+                dbo += static_cast<double>(d_o);
+            }
+        }
+        grad.nu[ch] += static_cast<float>(dnu);
+        grad.bi[ch] += static_cast<float>(dbi);
+        grad.br[ch] += static_cast<float>(dbr);
+        grad.bo[ch] += static_cast<float>(dbo);
+    }
+}
+
 void lru_fwd(
     const float* x, const float* nu, const float* h0, float* h, float* last, int B, int T, int d
 ) {

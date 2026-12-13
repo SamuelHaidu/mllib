@@ -11,7 +11,7 @@ namespace ml {
 
 // ---- Dense -----------------------------------------------------------------------------------
 
-Dense::Dense(int in, int out, DenseOptions o) : in_(in), out_(out) {
+Dense::Dense(int in, int out, DenseOptions o) : in_(in), out_(out), caller_bias_(o.caller_bias) {
     const float std  = o.init_std > 0 ? o.init_std : 1.0F / std::sqrt(static_cast<float>(in));
     const Init  init = o.manifold == Manifold::Euclidean ? Init::normal(std) : Init::sphere();
     w_ = &add_param("weight", {in, out}, init, o.manifold, o.manifold == Manifold::Euclidean);
@@ -31,7 +31,7 @@ Shape Dense::output_shape(const Shape& in) const {
 void Dense::forward(const Tensor& x, Tensor& y, Context& ctx) {
     ML_PROF_SCOPE(path().c_str(), "forward");
     ops::gemm(x, w_->value, y);
-    if (b_ != nullptr) {
+    if (b_ != nullptr && !caller_bias_) {
         ops::add_row_vector(y, b_->value);
     }
     if (ctx.training) {
@@ -43,7 +43,7 @@ void Dense::backward(const Tensor& dy, Tensor& dx, Context& /*ctx*/) {
     ML_PROF_SCOPE(path().c_str(), "backward");
     ML_CHECK(x_.defined(), "Dense::backward without a training forward");
     ops::gemm(x_, dy, w_->grad, /*ta=*/true, /*tb=*/false, /*acc=*/true);  // dW += x^T dy
-    if (b_ != nullptr) {
+    if (b_ != nullptr && !caller_bias_) {
         ops::col_sums(dy, b_->grad);  // db += sum_rows dy
     }
     if (dx.defined()) {

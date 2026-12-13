@@ -145,6 +145,22 @@ void rglru_bwd(
     float         c
 );
 
+// The same recurrence with its three gates in one pass over the data, s = sigmoid:
+//   h_t = a_t h_{t-1} + sqrt(1 - a_t^2) s(i_t + bi) u_t,  a_t = lambda^(c s(r_t + br)),
+//   z_t = s(o_t + bo) h_t.
+struct GatedRglru {
+    Tensor u, i, r, o;      // [B, T, d]: input; logits of the input, recurrence and output gates
+    Tensor bi, br, bo, nu;  // [d]
+    Tensor h0;              // [B, d]
+    float  c = 8.0F;
+};
+struct GatedRglruGrads {
+    Tensor u, i, r, o;      // written; may be dz or the tensors of the same name in GatedRglru
+    Tensor bi, br, bo, nu;  // added to
+};
+void gated_rglru_fwd(const GatedRglru& x, Tensor& h, Tensor& last, Tensor& z);
+void gated_rglru_bwd(const GatedRglru& x, const Tensor& h, const Tensor& dz, GatedRglruGrads& grad);
+
 // Complex gated LRU (see kernels/cpu.hpp crglru_fwd): v, h [B, T, 2w] (w real parts then w
 // imaginary parts per token), r [B, T, w], nu, theta [w], h0, last [B, 2w].
 void crglru_fwd(

@@ -5,6 +5,7 @@
 
 #include "ml/layers.hpp"
 #include "ml/ngpt.hpp"
+#include "ml/ops.hpp"
 
 namespace ml {
 
@@ -68,7 +69,9 @@ private:
     Parameter*            theta_   = nullptr;                       // [w], complex only
     StreamUpdate *        update1_ = nullptr, *update2_ = nullptr;  // bounded stream only
     Tensor                state_;
-    Tensor                u_, i_, r_, o_gate_, v_, h0_, hs_, mn_, minv_;
+    ops::GatedRglru       real_;                         // real state: what the forward read
+    Tensor                u_, i_, r_, o_gate_, v_, h0_;  // complex state
+    Tensor                hs_, mn_, minv_;
     Shape                 x_shape_;
 };
 

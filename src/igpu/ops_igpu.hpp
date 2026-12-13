@@ -103,6 +103,18 @@ void attention_bwd(
     int           window
 );
 void mul(const Tensor& a, const Tensor& b, Tensor& y);
+void gated_rglru_fwd(
+    const ops::GatedRglru& x, Tensor& h, Tensor& last, Tensor& z, int B, int T, int d
+);
+void gated_rglru_bwd(
+    const ops::GatedRglru& x,
+    const Tensor&          h,
+    const Tensor&          dz,
+    ops::GatedRglruGrads&  grad,
+    int                    B,
+    int                    T,
+    int                    d
+);
 void rglru_fwd(
     const Tensor& v,
     const Tensor& r,

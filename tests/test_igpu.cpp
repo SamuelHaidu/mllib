@@ -296,6 +296,35 @@ void ops_match() {
             return 0.0;
         }
     );
+    for (const std::int64_t d : {32, 21}) {  // 21: rows that are not aligned, a partial last thread
+        const Shape       x{3, 9, d};
+        const std::string name = "gated_rglru fwd + bwd, width " + std::to_string(d);
+        same(
+            name.c_str(),
+            {rnd(x, 191),
+             rnd(x, 192),
+             rnd(x, 193),
+             rnd(x, 194),
+             rnd({d}, 195),
+             rnd({d}, 196),
+             rnd({d}, 197),
+             rnd({d}, 198, -6, -1),
+             rnd({3, d}, 199),
+             rnd(x, 200)},
+            {x, {3, d}, x, {d}, {d}, {d}, {d}},
+            [](auto& in, auto& out) {
+                const o::GatedRglru a{
+                    in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], 8.0F
+                };
+                o::gated_rglru_fwd(a, out[0], out[1], out[2]);
+                o::GatedRglruGrads grad{
+                    in[0], in[1], in[2], in[3], out[3], out[4], out[5], out[6]
+                };  // in place, as RecurrentBlock does
+                o::gated_rglru_bwd(a, out[0], in[9], grad);
+                return 0.0;
+            }
+        );
+    }
     same(
         "crglru fwd + bwd",
         {rnd({3, 9, 16}, 101),

@@ -1013,6 +1013,86 @@ void rglru_bwd(
     );
 }
 
+namespace {
+LruDims gated_rglru_dims(const GatedRglru& x, const Tensor& h, const Tensor& z, const char* op) {
+    supported(x.u, op);
+    for (const Tensor* t : {&x.i, &x.r, &x.o, &h, &z}) {
+        same_shape(x.u, *t, op);
+    }
+    const LruDims s = lru_dims(x.u, x.nu, x.h0, op);
+    for (const Tensor* t : {&x.bi, &x.br, &x.bo}) {
+        ML_CHECK(t->numel() == s.d, std::string(op) + ": a bias must be [d]");
+    }
+    return s;
+}
+}  // namespace
+
+void gated_rglru_fwd(const GatedRglru& x, Tensor& h, Tensor& last, Tensor& z) {
+    const LruDims s = gated_rglru_dims(x, h, z, "gated_rglru_fwd");
+    ML_CHECK(last.numel() == std::int64_t{s.B} * s.d, "gated_rglru_fwd: last must be [B, d]");
+    const double n = dbl(x.u.numel());
+    ML_PROF_KERNEL("gated_rglru_fwd", (11.0 + 5 * kX) * n, kF * 6.0 * n);
+    ML_IGPU(x.u, igpu::gated_rglru_fwd(x, h, last, z, s.B, s.T, s.d));
+    cpu::gated_rglru_fwd(
+        {x.u.f32(),
+         x.i.f32(),
+         x.r.f32(),
+         x.o.f32(),
+         x.bi.f32(),
+         x.br.f32(),
+         x.bo.f32(),
+         x.nu.f32(),
+         x.h0.f32(),
+         s.B,
+         s.T,
+         s.d,
+         x.c},
+        h.f32(),
+        last.f32(),
+        z.f32()
+    );
+}
+
+void gated_rglru_bwd(
+    const GatedRglru& x, const Tensor& h, const Tensor& dz, GatedRglruGrads& grad
+) {
+    const LruDims s = gated_rglru_dims(x, h, dz, "gated_rglru_bwd");
+    for (const Tensor* t : {&grad.u, &grad.i, &grad.r, &grad.o}) {
+        same_shape(x.u, *t, "gated_rglru_bwd");
+    }
+    for (const Tensor* t : {&grad.bi, &grad.br, &grad.bo, &grad.nu}) {
+        ML_CHECK(t->numel() == s.d, "gated_rglru_bwd: gradients of nu and the biases must be [d]");
+    }
+    const double n = dbl(x.u.numel());
+    ML_PROF_KERNEL("gated_rglru_bwd", (33.0 + 6 * kX) * n, kF * 10.0 * n);
+    ML_IGPU(x.u, igpu::gated_rglru_bwd(x, h, dz, grad, s.B, s.T, s.d));
+    cpu::gated_rglru_bwd(
+        {x.u.f32(),
+         x.i.f32(),
+         x.r.f32(),
+         x.o.f32(),
+         x.bi.f32(),
+         x.br.f32(),
+         x.bo.f32(),
+         x.nu.f32(),
+         x.h0.f32(),
+         s.B,
+         s.T,
+         s.d,
+         x.c},
+        h.f32(),
+        dz.f32(),
+        {grad.u.f32(),
+         grad.i.f32(),
+         grad.r.f32(),
+         grad.o.f32(),
+         grad.bi.f32(),
+         grad.br.f32(),
+         grad.bo.f32(),
+         grad.nu.f32()}
+    );
+}
+
 void lru_fwd(const Tensor& x, const Tensor& nu, const Tensor& h0, Tensor& h, Tensor& last) {
     supported(x, "lru_fwd");
     same_shape(x, h, "lru_fwd");

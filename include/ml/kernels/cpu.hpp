@@ -224,6 +224,23 @@ void rglru_bwd(
     float        c
 );
 
+// The RG-LRU with its gates (see ops.hpp): one pass forward, one backward.
+struct GatedRglruArgs {
+    const float *u, *i, *r, *o;      // [B, T, d]
+    const float *bi, *br, *bo, *nu;  // [d]
+    const float* h0;                 // [B, d]
+    int          B, T, d;
+    float        c;
+};
+struct GatedRglruGradArgs {
+    float *u, *i, *r, *o;      // written; may alias dz or the inputs of the same name
+    float *bi, *br, *bo, *nu;  // added to
+};
+void gated_rglru_fwd(const GatedRglruArgs& x, float* h, float* last, float* z);
+void gated_rglru_bwd(
+    const GatedRglruArgs& x, const float* h, const float* dz, const GatedRglruGradArgs& grad
+);
+
 // Real diagonal LRU over [B, T, d], one decay per channel: lambda = exp(-exp(nu)),
 //   h_t = lambda h_{t-1} + sqrt(1 - lambda^2) x_t,  h_{-1} = h0 [B, d]; last [B, d] = h_{T-1}.
 void lru_fwd(

@@ -14,6 +14,8 @@ struct DenseOptions {
     bool     bias     = true;
     Manifold manifold = Manifold::Euclidean;  // SphereCols for nGPT projections
     float    init_std = 0;                    // 0 = 1 / sqrt(in)
+    // The caller adds bias() to the output and accumulates its gradient (a fused kernel does both).
+    bool caller_bias = false;
 };
 
 // y = x W (+ b), W [in, out].
@@ -32,6 +34,7 @@ private:
     int        in_, out_;
     Parameter* w_ = nullptr;
     Parameter* b_ = nullptr;
+    bool       caller_bias_;
     Tensor     x_;  // saved input
 };
 
