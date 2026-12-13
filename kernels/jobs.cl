@@ -16,4 +16,5 @@
 ML_JOB_KERNEL(ml_gemm)
 ML_JOB_KERNEL(ml_gemm_add)
 ML_JOB_KERNEL(ml_gemmt)
+ML_JOB_KERNEL(ml_gemmt_add)
 ML_JOB_KERNEL(ml_gemmt_merge)

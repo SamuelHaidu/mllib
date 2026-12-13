@@ -1,6 +1,6 @@
 // Generator of the Xe-LP (Gen12.1, Iris Xe) assembly kernels: prints iga64 assembly for one
 // kernel. iga64 encodes it (-Xauto-deps fills the software scoreboard) and the runtime swaps
-// the result into the driver-compiled stub of the same name (src/gpu/runtime.cpp).
+// the result into the driver-compiled stub of the same name (src/igpu/runtime.cpp).
 //
 //   ml_isagen <kernel> > kernel.iga
 //
@@ -14,7 +14,8 @@
 //   ml_gemm        C[16x32] = A[16xK] B[Kx32]                 job: a, a_stride, b, b_stride, c,
 //   c_stride, K/16 ml_gemm_add    C[16x32] = R + A B (R may be C)             ... + 7 r, 8 r_stride
 //   ml_gemmt       C[16x32] = sum_m A[m][16] B[m][32] (A^T B)  job: a, a_stride, b, b_stride, c,
-//   c_stride, M/4 ml_gemmt_merge C[16x32] = sum of slices (128 B per row)    job: in, slices, c,
+//   c_stride, M/4 ml_gemmt_add   C[16x32] = R + A^T B         ... + 7 r, 8 r_stride
+//   ml_gemmt_merge C[16x32] = sum of slices (128 B per row)    job: in, slices, c,
 //   c_stride
 //
 // The tile loops follow tiny-lm's measured layouts: two registers of each A row per send,
@@ -236,6 +237,24 @@ void store_rows(Kernel& p) {
     }
 }
 
+// acc += R, rows of 32 floats at job field 7, stride field 8. Reuses registers of A, free after the loop.
+void add_rows(Kernel& p) {
+    // R rows into r86-r89 / r90-r93 (A's registers, free now), one read ahead.
+    const int         buf[2] = {86, 90};
+    const std::string addr   = "r4.4";
+    p.mov(addr, Kernel::field(7));
+    p.rd_at(buf[0], kHdr, addr);
+    for (int r = 0; r < kRows; ++r) {
+        if (r + 1 < kRows) {
+            p.addr(addr, Kernel::field(8));
+            p.rd_at(buf[(r + 1) % 2], kHdr, addr);
+        }
+        for (int c = 0; c < kCols; ++c) {
+            p.add_f(acc(r, c), buf[r % 2] + c);
+        }
+    }
+}
+
 // C = (R +) A B with two registers (16 values) of every A row per send.
 void gemm(bool add_residual) {
     Kernel p;
@@ -267,28 +286,15 @@ void gemm(bool add_residual) {
     }
     p.end_loop("GROUP", kCount);
     if (add_residual) {
-        // R rows into r86-r89 / r90-r93 (A's registers, free now), one read ahead.
-        const int         buf[2] = {86, 90};
-        const std::string addr   = "r4.4";
-        p.mov(addr, Kernel::field(7));
-        p.rd_at(buf[0], kHdr, addr);
-        for (int r = 0; r < kRows; ++r) {
-            if (r + 1 < kRows) {
-                p.addr(addr, Kernel::field(8));
-                p.rd_at(buf[(r + 1) % 2], kHdr, addr);
-            }
-            for (int c = 0; c < kCols; ++c) {
-                p.add_f(acc(r, c), buf[r % 2] + c);
-            }
-        }
+        add_rows(p);
     }
     store_rows(p);
     p.finish();
 }
 
-// C = A^T B over the shared rows, two register sets so one set's reads overlap the other's
+// C = (R +) A^T B over the shared rows, two register sets so one set's reads overlap the other's
 // mads. The last iteration reads two rows past the end (allocate slack).
-void gemmt() {
+void gemmt(bool add_residual) {
     Kernel     p;
     const int  sets[2][2] = {{kA, kB}, {kA + 4, kB + 8}};
     const auto read       = [&](int s) {
@@ -322,6 +328,9 @@ void gemmt() {
     read(0);
     mads(1);
     p.end_loop("STEP", kCount);
+    if (add_residual) {
+        add_rows(p);
+    }
     store_rows(p);
     p.finish();
 }
@@ -366,7 +375,9 @@ int main(int argc, char** argv) {
     } else if (k == "ml_gemm_add") {
         gemm(true);
     } else if (k == "ml_gemmt") {
-        gemmt();
+        gemmt(false);
+    } else if (k == "ml_gemmt_add") {
+        gemmt(true);
     } else if (k == "ml_gemmt_merge") {
         gemmt_merge();
     } else {

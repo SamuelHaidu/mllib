@@ -95,7 +95,7 @@ if(ML_IGPU AND ML_IGA64 AND ML_OPENCL_LIB AND ML_OPENCL_INCLUDE)
     ${PROJECT_SOURCE_DIR}/kernels/gemm.cl
     ${PROJECT_SOURCE_DIR}/kernels/ml.cl
     ${PROJECT_SOURCE_DIR}/kernels/jobs.cl)
-  foreach(k ml_gemm ml_gemm_add ml_gemmt ml_gemmt_merge)
+  foreach(k ml_gemm ml_gemm_add ml_gemmt ml_gemmt_add ml_gemmt_merge)
     add_custom_command(
       OUTPUT ${isa_dir}/${k}.bin
       COMMAND ${CMAKE_COMMAND} -E make_directory ${isa_dir}
@@ -115,12 +115,12 @@ if(ML_IGPU AND ML_IGA64 AND ML_OPENCL_LIB AND ML_OPENCL_INCLUDE)
     DEPENDS ${embed_files} cmake/embed.cmake
     COMMENT "Embedding GPU kernels"
     VERBATIM)
-  target_sources(ml PRIVATE src/igpu/runtime.cpp src/igpu/ops_igpu.cpp ${embed_cpp})
+  target_sources(ml PRIVATE src/igpu/runtime.cpp src/igpu/gemm.cpp src/igpu/ops_igpu.cpp ${embed_cpp})
   target_include_directories(ml SYSTEM PRIVATE ${ML_OPENCL_INCLUDE})
   target_compile_definitions(ml PRIVATE ML_HAVE_IGPU)
   target_link_libraries(ml PRIVATE ${ML_OPENCL_LIB})
   # Offset arithmetic over uint32 arena offsets and int shapes: implicit conversions allowed.
-  set_source_files_properties(src/igpu/runtime.cpp src/igpu/ops_igpu.cpp PROPERTIES COMPILE_OPTIONS
+  set_source_files_properties(src/igpu/runtime.cpp src/igpu/gemm.cpp src/igpu/ops_igpu.cpp PROPERTIES COMPILE_OPTIONS
     "-Wno-conversion;-Wno-sign-conversion;-Wno-old-style-cast;-Wno-cast-align;-Wno-shorten-64-to-32;-Wno-implicit-int-float-conversion")
 else()
   message(STATUS "mllib: iGPU backend OFF, CPU only (iga64=${ML_IGA64} OpenCL=${ML_OPENCL_LIB} headers=${ML_OPENCL_INCLUDE}); see docs/vendoring.md")
@@ -134,7 +134,7 @@ if(ML_BUILD_EXAMPLES)
     target_compile_definitions(${e} PRIVATE ML_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
   endforeach()
   if(ML_HAVE_IGPU)
-    foreach(b attention embedding rmsnorm loss optimizer)
+    foreach(b attention embedding rmsnorm loss optimizer matmul)
       add_executable(bench_${b} bench/${b}.cpp)
       target_link_libraries(bench_${b} PRIVATE ml::ml ml_options)
     endforeach()

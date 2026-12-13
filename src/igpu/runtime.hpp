@@ -22,7 +22,7 @@ struct LocalBytes {  // kernel argument: a "local float*" of this many bytes
     std::size_t bytes;
 };
 
-enum class Isa : std::uint8_t { Gemm, GemmAdd, Gemmt, GemmtMerge, Count };
+enum class Isa : std::uint8_t { Gemm, GemmAdd, Gemmt, GemmtAdd, GemmtMerge, Count };
 
 struct Job {
     std::array<std::uint32_t, 16> f{};
@@ -124,14 +124,14 @@ private:
     void      enqueue(cl_kernel k, std::size_t global, std::size_t local);
     double    event_seconds(cl_event ev);  // waits; execution time of the command
     void      enqueue2(cl_kernel k, std::size_t gx, std::size_t gy, std::size_t lx, std::size_t ly);
-    void      dispatch(Isa k, std::uint32_t first, std::uint32_t count);
-    Job&      job();
-    void      reserve_jobs(std::uint32_t n);
-    void      set_arg(cl_kernel k, cl_uint i, std::uint32_t v);
-    void      set_arg(cl_kernel k, cl_uint i, int v);
-    void      set_arg(cl_kernel k, cl_uint i, float v);
-    void      set_arg(cl_kernel k, cl_uint i, LocalBytes v);
-    void      set_args(cl_kernel, cl_uint) {}
+    template <class F>
+    void run_jobs(Isa k, std::size_t n, F make);
+    void dispatch(Isa k, std::uint32_t first, std::uint32_t count);
+    void set_arg(cl_kernel k, cl_uint i, std::uint32_t v);
+    void set_arg(cl_kernel k, cl_uint i, int v);
+    void set_arg(cl_kernel k, cl_uint i, float v);
+    void set_arg(cl_kernel k, cl_uint i, LocalBytes v);
+    void set_args(cl_kernel, cl_uint) {}
     template <class T, class... A>
     void set_args(cl_kernel k, cl_uint i, const T& v, const A&... rest) {
         set_arg(k, i, v);

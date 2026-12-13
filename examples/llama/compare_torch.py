@@ -7,7 +7,8 @@
     python examples/llama/compare_torch.py --hf         # Hugging Face's LlamaForCausalLM
     python examples/llama/compare_torch.py --generate "Once upon a time"   # weights trained by mllib
 
-Takes the same key=value overrides as main.cpp. Prints the speed and memory, and how far the loss
+Takes the same key=value overrides as main.cpp. Keep batch x sequence out of 1025 .. 2048: torch's embedding
+backward fails there on Iris Xe. Prints the speed and memory, and how far the loss
 and gradient norm of every step are from mllib's.
 """
 
