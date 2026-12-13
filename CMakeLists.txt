@@ -1,4 +1,11 @@
 cmake_minimum_required(VERSION 3.25)
+
+# Built with clang on every OS. As the top-level project, find it unless the user chose a compiler.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT CMAKE_CXX_COMPILER
+   AND NOT DEFINED ENV{CXX})
+  find_program(ML_CLANGXX NAMES clang++ clang++-20 clang++-19 clang++-18 REQUIRED)
+  set(CMAKE_CXX_COMPILER ${ML_CLANGXX} CACHE FILEPATH "C++ compiler")
+endif()
 project(mllib VERSION 0.1.0 LANGUAGES CXX)
 
 # One static library, target ml::ml. Works as the top-level project, through add_subdirectory()
@@ -32,9 +39,13 @@ endif()
 if(ML_NATIVE)
   target_compile_options(ml_options INTERFACE -march=native)
 endif()
+if(WIN32)  # Microsoft's headers mark std::fopen, std::getenv, ... as deprecated
+  target_compile_definitions(ml_options INTERFACE _CRT_SECURE_NO_WARNINGS)
+endif()
 
 add_library(ml STATIC
   src/base.cpp
+  src/platform.cpp
   src/tensor.cpp
   src/kernels_cpu.cpp
   src/ops.cpp
@@ -68,9 +79,11 @@ endif()
 # ---- iGPU backend (Intel Iris Xe: OpenCL + hand-written Xe-LP assembly GEMMs) --------------
 # Needs the OpenCL headers and iga64 in ML_TOOLCHAIN_DIR (or installed) and libOpenCL. Without
 # them mllib builds CPU-only. Kernels and assembly are embedded in the library.
-find_program(ML_IGA64 iga64 HINTS ${ML_TOOLCHAIN_DIR} PATH_SUFFIXES igc-tools/usr/bin)
-find_library(ML_OPENCL_LIB NAMES OpenCL libOpenCL.so.1 PATHS /usr/lib/x86_64-linux-gnu)
-find_path(ML_OPENCL_INCLUDE CL/cl.h HINTS ${ML_TOOLCHAIN_DIR} PATH_SUFFIXES opencl-headers)
+find_program(ML_IGA64 iga64 HINTS ${ML_TOOLCHAIN_DIR} PATH_SUFFIXES igc-tools/usr/bin bin)
+# libOpenCL.so.1: Linux without the -dev package. lib/OpenCL.lib: the import library on Windows.
+find_library(ML_OPENCL_LIB NAMES OpenCL libOpenCL.so.1 HINTS ${ML_TOOLCHAIN_DIR}/lib
+  PATHS /usr/lib/x86_64-linux-gnu)
+find_path(ML_OPENCL_INCLUDE CL/cl.h HINTS ${ML_TOOLCHAIN_DIR} PATH_SUFFIXES opencl-headers include)
 set(ML_HAVE_IGPU OFF)
 if(ML_IGPU AND ML_IGA64 AND ML_OPENCL_LIB AND ML_OPENCL_INCLUDE)
   set(ML_HAVE_IGPU ON)
@@ -110,7 +123,7 @@ if(ML_IGPU AND ML_IGA64 AND ML_OPENCL_LIB AND ML_OPENCL_INCLUDE)
   set_source_files_properties(src/igpu/runtime.cpp src/igpu/ops_igpu.cpp PROPERTIES COMPILE_OPTIONS
     "-Wno-conversion;-Wno-sign-conversion;-Wno-old-style-cast;-Wno-cast-align;-Wno-shorten-64-to-32;-Wno-implicit-int-float-conversion")
 else()
-  message(STATUS "mllib: iGPU backend OFF, CPU only (iga64=${ML_IGA64} OpenCL=${ML_OPENCL_LIB} headers=${ML_OPENCL_INCLUDE}); run scripts/setup_toolchain.sh")
+  message(STATUS "mllib: iGPU backend OFF, CPU only (iga64=${ML_IGA64} OpenCL=${ML_OPENCL_LIB} headers=${ML_OPENCL_INCLUDE}); see docs/vendoring.md")
 endif()
 
 # ---- examples, tests (top-level builds) ----------------------------------------------------
@@ -153,4 +166,47 @@ if(ML_INSTALL)
     COMPATIBILITY SameMinorVersion)
   install(FILES ${PROJECT_BINARY_DIR}/mllibConfig.cmake
     ${PROJECT_BINARY_DIR}/mllibConfigVersion.cmake DESTINATION ${ml_cmake_dir})
+endif()
+
+# ---- a separate project that uses the library, vendored and installed ----------------------
+if(ML_BUILD_TESTS AND ML_INSTALL AND NOT ML_SANITIZE)
+  set(consumer_dir ${PROJECT_BINARY_DIR}/consumer)
+  add_test(NAME consumer_install
+    COMMAND ${CMAKE_COMMAND} --install ${PROJECT_BINARY_DIR} --prefix ${consumer_dir}/prefix)
+  foreach(mode vendored installed)
+    add_test(NAME consumer_${mode}
+      COMMAND ${CMAKE_CTEST_COMMAND}
+        --build-and-test ${PROJECT_SOURCE_DIR}/tests/consumer ${consumer_dir}/${mode}
+        --build-generator ${CMAKE_GENERATOR}
+        --build-options -DMODE=${mode} -DMLLIB_DIR=${PROJECT_SOURCE_DIR}
+          -DCMAKE_PREFIX_PATH=${consumer_dir}/prefix -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+          -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER} --no-warn-unused-cli
+        --test-command app)
+  endforeach()
+  set_tests_properties(consumer_install PROPERTIES FIXTURES_SETUP consumer_prefix)
+  set_tests_properties(consumer_installed PROPERTIES FIXTURES_REQUIRED consumer_prefix)
+  set_tests_properties(consumer_install consumer_vendored consumer_installed
+    PROPERTIES LABELS consumer)
+endif()
+
+# ---- developer targets: format, format-check, lint -----------------------------------------
+if(PROJECT_IS_TOP_LEVEL)
+  find_program(ML_CLANG_FORMAT NAMES clang-format clang-format-20 clang-format-19 clang-format-18)
+  find_program(ML_CLANG_TIDY NAMES clang-tidy clang-tidy-20 clang-tidy-19 clang-tidy-18)
+  file(GLOB_RECURSE ml_sources RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS
+    include/*.hpp src/*.hpp src/*.cpp tests/*.hpp tests/*.cpp examples/*.cpp)
+  set(ml_tidy_sources ${ml_sources})
+  list(FILTER ml_tidy_sources INCLUDE REGEX "^(src|examples|tests/test_).*\\.cpp$")
+  if(ML_CLANG_FORMAT)
+    add_custom_target(format COMMAND ${ML_CLANG_FORMAT} -i --style=file ${ml_sources}
+      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} VERBATIM)
+    add_custom_target(format-check
+      COMMAND ${ML_CLANG_FORMAT} --dry-run --Werror --style=file ${ml_sources}
+      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} VERBATIM)
+  endif()
+  if(ML_CLANG_TIDY)
+    add_custom_target(lint
+      COMMAND ${ML_CLANG_TIDY} -p ${PROJECT_BINARY_DIR} --quiet ${ml_tidy_sources}
+      WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} VERBATIM)
+  endif()
 endif()

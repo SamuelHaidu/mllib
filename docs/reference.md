@@ -8,7 +8,7 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | Area | Available | Not yet |
 | --- | --- | --- |
 | Devices | CPU, iGPU (Intel Iris Xe: OpenCL + Xe-LP assembly GEMMs, zero-copy arena) | Multiple GPUs |
-| Precision | F32 | F16 storage, Int8 (enum values exist, nothing uses them) |
+| Precision | F32 | F16 storage, Int8 |
 | Kernels | CPU: plain C++ loops. iGPU: assembly GEMMs (aligned shapes), OpenCL C for the rest (`kernels/ml.cl`) | Blocked / oneDNN CPU GEMM, VNNI int8, fast iGPU attention for long sequences (T * head size > 1536) |
 | Layers | `Dense`, `Sigmoid`, `GELU`, `Sequential`, `Embedding`, `RMSNorm`, `SwiGLU`, `LlamaBlock` (RoPE, window, KV-cache `begin_decode` / `step`), `RecurrentBlock`, `ComplexGateLRU`, `TopOneMoE`; unit sphere: `SinCosDense`, `SphereSwiGLU`, `SphereGELU`, `CausalSelfAttention`, `StreamUpdate`, `NGPTBlock`, `Readout`; experimental: `PairRecurrentBlock`, `LRUBlock`, `RGLRUBlock` | KV cache for the nGPT blocks, routers with more than 2 experts |
 | Losses | Binary cross-entropy, softmax cross-entropy (I32 targets, mask) | KL, MSE |
@@ -17,14 +17,14 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | Data | `Dataset` interface, `ArrayDataset` | File-backed datasets |
 | Training | `Model` with fit / evaluate / predict, callbacks | Early-stopping callback (possible today through `stop_training`) |
 | I/O | safetensors save / load, full state and weights only | - |
-| Tooling | Config, run directories, `gradcheck`, profiler (roofline + scope tree), `./check.sh` | Lint stage not yet run clean |
+| Tooling | Config, run directories, `gradcheck`, profiler (roofline + scope tree), CMake presets | Lint stage not yet run clean |
 
 ## Headers
 
 | Header | Contents |
 | --- | --- |
 | `ml/ml.hpp` | Includes everything below |
-| `ml/base.hpp` | Errors, dtypes, devices, precision, RNG |
+| `ml/base.hpp` | Errors, dtypes, devices, clock, RNG |
 | `ml/tensor.hpp` | `Shape`, `Storage`, `Tensor`, `Workspace` |
 | `ml/kernels/cpu.hpp` | Raw-pointer CPU kernels (`ml::cpu`) |
 | `ml/ops.hpp` | Tensor ops (`ml::ops`) |
@@ -50,8 +50,8 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | `fail(msg)` | Throws `std::runtime_error` |
 | `ML_CHECK(cond, msg)` | Fails with `file:line: msg` when `cond` is false |
 | `DType` | `F32, F16, I32, I8, U8`; `dtype_size`, `dtype_name` (safetensors names), `dtype_from_name` |
-| `Precision` | `F32, F16, Int8` (only F32 implemented) |
 | `Device` | `Device::cpu()`, `Device::igpu(i)`; `device_name(d)` |
+| `monotonic_seconds()` | Clock for measuring durations |
 | `Rng(seed)` | xoshiro256**: `next()`, `below(n)`, `uniform()` in [0, 1), `normal()` |
 
 ## tensor.hpp
@@ -203,14 +203,14 @@ resumed), `callbacks(checkpoint_every = 1)` (progress bar + `log.csv` + checkpoi
 | `test_core` | Tensors and views, workspace reuse, GEMM with every transpose combination, config parsing and typo detection, schedules, Adam on the sphere keeping unit norm |
 | `test_layers` | `gradcheck` of `Dense`, sphere `Dense`, `Sigmoid`, `Sequential`, `Embedding`, `SinCosDense` (with and without RoPE), `CausalSelfAttention` (also windowed), `NGPTBlock` (also with window + LRU sidecar), `Readout` (directional errors at most 4.6e-3, threshold 5e-3); window isolation; LRU chunked = full |
 | `test_igpu` | Every iGPU op against the CPU |
-| `tests/consumer` | A separate project that uses mllib vendored and installed (`./check.sh vendor`) |
+| `tests/consumer` | A separate project that uses mllib vendored and installed (`cmake --workflow --preset check`) |
 | `test_model` | Logistic regression learns (train and validation accuracy above 0.9), safetensors round trip, bit-identical resume |
 
 ## Repository layout
 
 ```
 mllib/
-  CMakeLists.txt  check.sh  README.md  AGENTS.md
+  CMakeLists.txt  CMakePresets.json  README.md  AGENTS.md
   cmake/          embed.cmake (kernels -> C++), package config for find_package
   docs/           guide.md (how to use), vendoring.md (from another project), reference.md
   include/ml/     public headers

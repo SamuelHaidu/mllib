@@ -3,9 +3,10 @@
 Generic C++20 training library (static, target `ml::ml`). Experiments live in their own
 repositories and vendor this one: no experiment code, datasets or run directories here.
 
-- Pure C++20 (clang 18, CMake, Ninja). No torch / ML libraries.
-- `./check.sh` is the single-command pipeline (format, build, test, asan, vendor; `lint` on
-  request). Run it before finishing a change.
+- Pure C++20 (clang >= 18, CMake, Ninja) on Linux and Windows; OS-specific code only in
+  `src/platform.cpp`. No torch / ML libraries.
+- Before finishing a change run `cmake --workflow --preset check` (format, build, tests, use from
+  another project) and `cmake --workflow --preset asan`. `cmake --build --preset format` formats.
 - Every layer has a hand-written backward: add a `gradcheck` in `tests/test_layers.cpp`. Every
   iGPU op has a CPU version: add a parity case in `tests/test_igpu.cpp`.
 - Library flags stay PRIVATE, paths use `PROJECT_SOURCE_DIR`, nothing is read from disk at run

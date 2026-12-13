@@ -1,4 +1,4 @@
-# A separate project that uses mllib the two supported ways (./check.sh vendor):
+# A separate project that uses mllib the two supported ways (the consumer_* tests):
 #   -DMODE=vendored    add_subdirectory(MLLIB_DIR)
 #   -DMODE=installed   find_package(mllib) from CMAKE_PREFIX_PATH
 cmake_minimum_required(VERSION 3.25)

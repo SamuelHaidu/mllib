@@ -99,16 +99,18 @@ KERNEL_RE = re.compile(
 def bench(label: str = "") -> dict:
     """Build, test, measure. Returns the snapshot (also saved under opt/snapshots/)."""
     snap = {"time": now(), "label": label, "source": source_hash(), "tests_ok": False}
-    b = run(["./check.sh", "build"])
+    b = run(["cmake", "--preset", "release"])
+    if b.returncode == 0:
+        b = run(["cmake", "--build", "--preset", "release"])
     if b.returncode != 0:
         snap["error"] = "build failed:\n" + (b.stdout + b.stderr)[-2000:]
         return finish_snap(snap)
-    t = run(["ctest", "--test-dir", str(BUILD), "--output-on-failure"])
+    t = run(["ctest", "--preset", "release"])
     snap["tests_ok"] = t.returncode == 0
     if not snap["tests_ok"]:
         snap["error"] = "tests failed:\n" + t.stdout[-3000:]
         return finish_snap(snap)
-    exe = str(BUILD / "ngpt_arith")
+    exe = str(BUILD / ("ngpt_arith.exe" if sys.platform == "win32" else "ngpt_arith"))
     with tempfile.TemporaryDirectory() as d:
         # 3 epochs of 60 steps; the fastest epoch after the first (warm-up) is the step time.
         r = run([exe, f"run.dir={d}/a", "train.epochs=3", "train.steps=60", *WORKLOAD])

@@ -4,9 +4,9 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <unistd.h>
 
 #include "ml/model.hpp"
+#include "platform.hpp"
 
 namespace ml {
 
@@ -79,7 +79,7 @@ ProgressBar::ProgressBar(int width, double ema) : width_(width), ema_(ema) {
 
 void ProgressBar::on_train_begin(Model& /*m*/, const FitInfo& info) {
     info_ = info;
-    tty_  = isatty(STDOUT_FILENO) != 0;
+    tty_  = platform::stdout_is_terminal();
 }
 
 void ProgressBar::on_epoch_begin(Model& /*m*/, int epoch) {

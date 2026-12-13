@@ -3,9 +3,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
-#include <elf.h>
 #include <stdexcept>
 
+#include "igpu/elf64.hpp"
 #include "igpu/embedded.hpp"
 #include "ml/profile.hpp"
 
@@ -80,22 +80,25 @@ std::vector<unsigned char> zebin_replace(
 ) {
     const std::size_t          aligned = (zebin.size() + 63) & ~std::size_t{63};
     std::vector<unsigned char> out(aligned + isa.size(), 0);
-    if (zebin.size() < sizeof(Elf64_Ehdr) || std::memcmp(zebin.data(), ELFMAG, SELFMAG) != 0) {
+    if (zebin.size() < sizeof(elf64::FileHeader)
+        || std::memcmp(zebin.data(), elf64::kMagic, sizeof elf64::kMagic) != 0) {
         throw std::runtime_error("igpu: driver binary is not a zebin ELF");
     }
     std::memcpy(out.data(), zebin.data(), zebin.size());
     std::memcpy(out.data() + aligned, isa.data(), isa.size());
-    Elf64_Ehdr eh;
+    elf64::FileHeader eh;
     std::memcpy(&eh, out.data(), sizeof eh);
-    const std::string wanted = ".text." + kernel;
-    Elf64_Shdr        names_sec;
+    const std::string    wanted = ".text." + kernel;
+    elf64::SectionHeader names_sec;
     std::memcpy(
-        &names_sec, out.data() + eh.e_shoff + (eh.e_shstrndx * sizeof(Elf64_Shdr)), sizeof names_sec
+        &names_sec,
+        out.data() + eh.e_shoff + (eh.e_shstrndx * sizeof(elf64::SectionHeader)),
+        sizeof names_sec
     );
     for (int i = 0; i < eh.e_shnum; ++i) {
         unsigned char* at =
-            out.data() + eh.e_shoff + (static_cast<std::size_t>(i) * sizeof(Elf64_Shdr));
-        Elf64_Shdr sh;
+            out.data() + eh.e_shoff + (static_cast<std::size_t>(i) * sizeof(elf64::SectionHeader));
+        elf64::SectionHeader sh;
         std::memcpy(&sh, at, sizeof sh);
         const char* nm =
             reinterpret_cast<const char*>(out.data() + names_sec.sh_offset + sh.sh_name);

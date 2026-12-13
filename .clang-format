@@ -1,5 +1,5 @@
 ---
-# Readability-first style. Applied by `./check.sh --fix`, enforced by `./check.sh`.
+# Readability-first style. Apply: `cmake --build --preset format`.
 Language: Cpp
 BasedOnStyle: Google
 Standard: c++20

@@ -1,0 +1,24 @@
+# The runners have no Intel iGPU: CI covers the CPU build. Run the igpu tests on a real machine.
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake --workflow --preset check
+      - run: cmake --workflow --preset asan
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+      - run: cmake --workflow --preset release

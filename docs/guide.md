@@ -11,13 +11,17 @@ exists today.
 
 ```sh
 cd mllib
-./check.sh              # format check, build, tests, ASan/UBSan tests, use from another project
-./check.sh --fix        # same, but apply clang-format first
-./check.sh test         # only some stages: format build test asan vendor lint
+cmake --workflow --preset release   # configure, build, test: the everyday loop
+cmake --workflow --preset check     # also the format check and use from another project
+cmake --workflow --preset asan      # tests under ASan / UBSan (Linux)
+cmake --build --preset format       # apply clang-format
+cmake --build --preset lint         # clang-tidy
 ```
 
-Builds go to `build/release` (and `build/asan` for the sanitizer stage). Toolchain: clang 18,
-CMake >= 3.25, Ninja. By default the code is compiled with `-march=native`
+The commands are the same on Linux and Windows. `format` and `lint` need one configured build
+(`cmake --preset release`). Builds go to `build/release` and `build/asan`. Toolchain: clang >= 18,
+CMake >= 3.25, Ninja; on Windows also the Visual Studio Build Tools, whose standard library and
+SDK clang uses. The first `clang++` found is used unless `CXX` is set. By default the code is compiled with `-march=native`
 (`-DML_NATIVE=OFF` to disable).
 
 Using the library from another CMake project (more in [vendoring.md](vendoring.md)):

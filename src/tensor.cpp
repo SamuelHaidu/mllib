@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <new>
+#include <utility>
 
 #include "igpu/backend.hpp"
 #include "ml/ops.hpp"
@@ -65,6 +67,10 @@ std::string Shape::str() const {
 
 // ---- Storage -------------------------------------------------------------------------------
 
+namespace {
+constexpr std::align_val_t kAlignment{64};  // a cache line, and the widest vector register
+}
+
 std::shared_ptr<Storage> Storage::allocate(std::size_t bytes, Device d) {
     auto s = std::make_shared<Storage>();
     if (d.kind == DeviceKind::IGpu) {
@@ -78,7 +84,7 @@ std::shared_ptr<Storage> Storage::allocate(std::size_t bytes, Device d) {
     const std::size_t rounded = std::max<std::size_t>(64, (bytes + 63) / 64 * 64);
     s->device                 = d;
     s->bytes                  = bytes;
-    s->data                   = static_cast<std::byte*>(std::aligned_alloc(64, rounded));
+    s->data = static_cast<std::byte*>(::operator new(rounded, kAlignment, std::nothrow));
     ML_CHECK(s->data != nullptr, "out of memory allocating " + std::to_string(bytes) + " bytes");
     return s;
 }
@@ -88,7 +94,7 @@ Storage::~Storage() {
         igpu::release(arena);
         return;
     }
-    std::free(data);
+    ::operator delete(data, kAlignment);
 }
 
 // ---- Tensor --------------------------------------------------------------------------------
