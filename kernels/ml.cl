@@ -5,6 +5,22 @@
 
 #define I(A) ((global const int*)(A))
 
+// ---- SIMD16 threads ------------------------------------------------------------------------------
+// A ROW_THREAD kernel is one hardware thread per work-group: its 16 lanes hold 16 neighbouring
+// floats, moved by block messages. Reading past the end of a row is harmless (mask the values);
+// writing is not, so rows end with store_lanes().
+#pragma OPENCL EXTENSION cl_intel_subgroups : enable
+#define ROW_THREAD __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(16, 1, 1)))
+#define LOAD16(at) as_float(intel_sub_group_block_read((global const uint*)(A + (at))))
+#define STORE16(at, v) intel_sub_group_block_write((global uint*)(A + (at)), as_uint(v))
+
+inline void store_lanes(global float* A, uint at, float v, int lanes) {  // the first `lanes` of 16
+    if (lanes >= 16 && at % 4 == 0)  // block writes need 16-byte alignment
+        STORE16(at, v);
+    else if ((int)get_sub_group_local_id() < lanes)
+        A[at + get_sub_group_local_id()] = v;
+}
+
 // ---- elementwise / rows ----------------------------------------------------------------------
 
 kernel void fill(global float* A, uint x, int n, float v) {
@@ -406,11 +422,6 @@ kernel void attn_bwd_kv(global float* A, uint q, uint tau, uint probs, uint dO, 
 // Softmax over the causal rows of a [B, H, T, T] table, in place, and its backward. One SIMD16
 // thread per row. The GEMMs around them work on 32-column blocks, so the rest of the diagonal's
 // block is set to 0 and everything right of it is left alone.
-#pragma OPENCL EXTENSION cl_intel_subgroups : enable
-#define ROW_THREAD __attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(16, 1, 1)))
-#define LOAD16(at) as_float(intel_sub_group_block_read((global const uint*)(A + (at))))
-#define STORE16(at, v) intel_sub_group_block_write((global uint*)(A + (at)), as_uint(v))
-
 ROW_THREAD kernel void attn_softmax(global float* A, uint probs, uint tau, int H, int T) {
     const int   id = get_group_id(0), i = id % T, l = get_sub_group_local_id();
     const uint  p  = probs + id * T;
@@ -1259,31 +1270,42 @@ kernel void peak_fma(global float* A, uint out, int iters) {  // 32 FLOP per ite
 
 // ---- Euclidean blocks: RMSNorm, SwiGLU, complex gated LRU ----------------------------------
 
-kernel void rmsnorm_fwd(global float* A, uint x, uint w, uint y, uint inv, int m, int n, float eps) {
-    const int i = get_global_id(0);
-    if (i >= m) return;
+// y = x q w, q = 1 / sqrt(mean(x^2) + eps). One thread per row.
+ROW_THREAD kernel void rmsnorm_fwd(global float* A, uint x, uint w, uint y, uint inv, int n, float eps) {
+    const int  i = get_group_id(0), l = get_sub_group_local_id();
     const uint r = x + i * n, o = y + i * n;
     float      s = 0.0f;
-    for (int j = 0; j < n; ++j) s = mad(A[r + j], A[r + j], s);
-    const float q = rsqrt(s / n + eps);
-    A[inv + i]    = q;
-    for (int j = 0; j < n; ++j) A[o + j] = A[r + j] * q * A[w + j];
+    for (int j = 0; j < n; j += 16) {
+        const float v = LOAD16(r + j);
+        if (j + l < n) s = mad(v, v, s);
+    }
+    const float q = rsqrt(sub_group_reduce_add(s) / n + eps);
+    if (l == 0) A[inv + i] = q;
+    for (int j = 0; j < n; j += 16) store_lanes(A, o + j, LOAD16(r + j) * q * LOAD16(w + j), n - j);
 }
 
-// dx per row; part [m, n] = dy x inv (column-summed into dw by col_sums).
-kernel void rmsnorm_bwd(global float* A, uint x, uint w, uint inv, uint dy, uint dx, uint part, int m,
-                        int n) {
-    const int i = get_global_id(0);
-    if (i >= m) return;
-    const uint  r = x + i * n, gd = dy + i * n, o = dx + i * n, p = part + i * n;
-    const float q = A[inv + i];
-    float       s = 0.0f;
-    for (int j = 0; j < n; ++j) {
-        s        = mad(A[w + j] * A[gd + j], A[r + j], s);
-        A[p + j] = A[gd + j] * A[r + j] * q;
+// dx = q (w dy - x q^2 mean(w dy x)). One thread per `block` rows; it sums its rows' share of
+// dw = sum dy x q in local memory and writes it to part [blocks, n], which col_sums adds up.
+ROW_THREAD kernel void rmsnorm_bwd(global float* A, uint x, uint w, uint inv, uint dy, uint dx, uint part,
+                                   int m, int n, int block, local float* dw) {
+    const int b = get_group_id(0), l = get_sub_group_local_id();
+    for (int j = l; j < n; j += 16) dw[j] = 0.0f;
+    for (int i = b * block; i < min(m, (b + 1) * block); ++i) {
+        const uint  r = x + i * n, gd = dy + i * n;
+        const float q = A[inv + i];
+        float       s = 0.0f;
+        for (int j = 0; j < n; j += 16) {
+            const float c = LOAD16(gd + j) * LOAD16(r + j), wc = LOAD16(w + j) * c;
+            if (j + l < n) {
+                s += wc;
+                dw[j + l] = mad(c, q, dw[j + l]);
+            }
+        }
+        const float k = q * q * sub_group_reduce_add(s) / n;
+        for (int j = 0; j < n; j += 16)
+            store_lanes(A, dx + i * n + j, q * (LOAD16(w + j) * LOAD16(gd + j) - LOAD16(r + j) * k), n - j);
     }
-    const float k = q * q * s / n;
-    for (int j = 0; j < n; ++j) A[o + j] = q * (A[w + j] * A[gd + j] - A[r + j] * k);
+    for (int j = l; j < n; j += 16) A[part + b * n + j] = dw[j];
 }
 
 kernel void swiglu_fwd(global float* A, uint z, uint y, int m, int f) {

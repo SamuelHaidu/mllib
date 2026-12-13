@@ -900,18 +900,34 @@ void crglru_bwd(
 }
 
 void rmsnorm_fwd(const Tensor& x, const Tensor& w, Tensor& y, Tensor& inv, float eps) {
-    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
-    rt().run("rmsnorm_fwd", g(m), kLocal, f(x), f(w), f(y), f(inv), m, n, eps);
+    const std::int64_t m = x.shape().outer();
+    rt().run("rmsnorm_fwd", g(m * 16), 16, f(x), f(w), f(y), f(inv), n32(x.shape().inner()), eps);
     done();
 }
 
 void rmsnorm_bwd(
     const Tensor& x, const Tensor& w, const Tensor& inv, const Tensor& dy, Tensor& dx, Tensor& dw
 ) {
-    const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
-    Tensor    part = temp(x.numel());  // dy x inv, summed over rows into dw
-    rt().run("rmsnorm_bwd", g(m), kLocal, f(x), f(w), f(inv), f(dy), f(dx), f(part), m, n);
-    rt().run("col_sums", cols(n), 256, f(part), f(dw), m, n);
+    const int     m = n32(x.shape().outer()), n = n32(x.shape().inner());
+    constexpr int kBlock = 4;  // rows per thread: measured best of 4 .. 32
+    const int     blocks = (m + kBlock - 1) / kBlock;
+    Tensor        part   = temp(std::int64_t{blocks} * n);
+    rt().run(
+        "rmsnorm_bwd",
+        g(std::int64_t{blocks} * 16),
+        16,
+        f(x),
+        f(w),
+        f(inv),
+        f(dy),
+        f(dx),
+        f(part),
+        m,
+        n,
+        kBlock,
+        LocalBytes{static_cast<std::size_t>(n) * sizeof(float)}
+    );
+    rt().run("col_sums", cols(n), 256, f(part), f(dw), blocks, n);
     done();
 }
 
