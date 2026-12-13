@@ -4,6 +4,7 @@
 
 #include "ml/ops.hpp"
 #include "ml/profile.hpp"
+#include "recurrent_state.hpp"
 
 namespace ml {
 
@@ -200,12 +201,8 @@ NGPTBlock::NGPTBlock(int d, BlockOptions o) : ff_(o.ff > 0 ? o.ff : 4 * d), lru_
             0 < lru_.r_min && lru_.r_min <= lru_.r_max && lru_.r_max < 1,
             "NGPTBlock: need 0 < lru.r_min <= lru.r_max < 1"
         );
-        lff_ = lru_.ff > 0 ? lru_.ff : 4 * d;
-        // nu = log(-log(lambda)): linear in nu = log-uniform timescales from r_min to r_max.
-        const auto nu = [](float r) {
-            return std::log(-std::log(r));
-        };
-        nu_         = &add_param("lru_nu", {d}, Init::linspace(nu(lru_.r_min), nu(lru_.r_max)));
+        lff_        = lru_.ff > 0 ? lru_.ff : 4 * d;
+        nu_         = &add_param("lru_nu", {d}, decay_init(lru_.r_min, lru_.r_max));
         lru_read_   = &add_module<SinCosDense>("lru_read", d, d);
         lru_in_     = &add_module<SinCosDense>("lru_ffn_in", d, lff_);
         lru_out_    = &add_module<SinCosDense>("lru_ffn_out", lff_, d);
@@ -230,22 +227,9 @@ void NGPTBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     Tensor cur = h1;
     if (lru_.enabled) {
         const Shape bd{s[0], s[2]};
-        Tensor      h0 = ctx.ws->take(bd);
-        Tensor      hs = ctx.ws->take(s);
-        if (lru_.carry && state_.defined() && state_.shape() == bd) {
-            ops::copy(state_, h0);
-        } else {
-            ops::fill(h0, 0.0F);
-        }
-        if (lru_.carry) {
-            if (!state_.defined() || !(state_.shape() == bd)) {
-                state_ = Tensor::zeros(bd, DType::F32, x.device());
-            }
-            ops::lru_fwd(a2, nu_->value, h0, hs, state_);  // state_ = last state (detached)
-        } else {
-            Tensor last = ctx.ws->take(bd);
-            ops::lru_fwd(a2, nu_->value, h0, hs, last);
-        }
+        auto [h0, last] = begin_state(state_, lru_.carry, bd, x.device(), *ctx.ws);
+        Tensor hs       = ctx.ws->take(s);
+        ops::lru_fwd(a2, nu_->value, h0, hs, last);
         const Tensor f2 = (*lru_out_)((*lru_in_)((*lru_read_)(hs, ctx), ctx), ctx);
         Tensor       h2 = ctx.ws->take(s);
         update_lru_->forward(h1, f2, h2, ctx);  // h2 = normalize(h1 + rl (f2 - h1))
@@ -307,11 +291,8 @@ LRUBlock::LRUBlock(int d, LRUBlockOptions o) : ff_(o.ff > 0 ? o.ff : 4 * d), o_(
     ML_CHECK(
         0 < o.r_min && o.r_min <= o.r_max && o.r_max < 1, "LRUBlock: need 0 < r_min <= r_max < 1"
     );
-    const auto nu = [](float r) {
-        return std::log(-std::log(r));
-    };
     in_      = &add_module<SinCosDense>("in", d, d);
-    nu_      = &add_param("nu", {d}, Init::linspace(nu(o.r_min), nu(o.r_max)));
+    nu_      = &add_param("nu", {d}, decay_init(o.r_min, o.r_max));
     read_    = &add_module<SinCosDense>("read", d, d);
     ffn_in_  = &add_module<SinCosDense>("ffn_in", d, ff_);
     ffn_out_ = &add_module<SinCosDense>("ffn_out", ff_, d);
@@ -324,22 +305,9 @@ void LRUBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     ML_CHECK(s.rank() == 3, "LRUBlock: expected [B, T, d], got " + s.str());
     const Shape  bd{s[0], s[2]};
     const Tensor u  = (*in_)(x, ctx);
-    Tensor       h0 = ctx.ws->take(bd);
-    Tensor       hs = ctx.ws->take(s);
-    if (o_.carry && state_.defined() && state_.shape() == bd) {
-        ops::copy(state_, h0);
-    } else {
-        ops::fill(h0, 0.0F);
-    }
-    if (o_.carry) {
-        if (!state_.defined() || !(state_.shape() == bd)) {
-            state_ = Tensor::zeros(bd, DType::F32, x.device());
-        }
-        ops::lru_fwd(u, nu_->value, h0, hs, state_);
-    } else {
-        Tensor last = ctx.ws->take(bd);
-        ops::lru_fwd(u, nu_->value, h0, hs, last);
-    }
+    auto [h0, last] = begin_state(state_, o_.carry, bd, x.device(), *ctx.ws);
+    Tensor hs       = ctx.ws->take(s);
+    ops::lru_fwd(u, nu_->value, h0, hs, last);
     const Tensor f = (*ffn_out_)((*ffn_in_)((*read_)(hs, ctx), ctx), ctx);
     update_->forward(x, f, y, ctx);  // y = normalize(x + r (f - x))
     if (ctx.training) {
@@ -380,15 +348,11 @@ RGLRUBlock::RGLRUBlock(int d, RGLRUBlockOptions o) : ff_(o.ff > 0 ? o.ff : 4 * d
         0 < o.r_min && o.r_min <= o.r_max && o.r_max < 1 && o.c > 0,
         "RGLRUBlock: need 0 < r_min <= r_max < 1 and c > 0"
     );
-    // lambda^c = r  <=>  nu = log(-log(r) / c)
-    const auto nu = [&o](float r) {
-        return std::log(-std::log(r) / o.c);
-    };
     in_      = &add_module<SinCosDense>("in", d, d);
     gate_i_  = &add_module<Dense>("gate_i", d, d);
     gate_r_  = &add_module<Dense>("gate_r", d, d);
     gate_o_  = &add_module<Dense>("gate_o", d, d);
-    nu_      = &add_param("nu", {d}, Init::linspace(nu(o.r_min), nu(o.r_max)));
+    nu_      = &add_param("nu", {d}, decay_init(o.r_min, o.r_max, o.c));
     read_    = &add_module<SinCosDense>("read", d, d);
     ffn_in_  = &add_module<SinCosDense>("ffn_in", d, ff_);
     ffn_out_ = &add_module<SinCosDense>("ffn_out", ff_, d);
@@ -402,7 +366,7 @@ void RGLRUBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     const Shape  bd{s[0], s[2]};
     const Tensor u    = (*in_)(x, ctx);
     const auto   gate = [&](Dense& dense) {
-        Tensor pre = (dense)(x, ctx);
+        Tensor pre = dense(x, ctx);
         Tensor g   = ctx.ws->take(s);
         ops::sigmoid_fwd(pre, g);
         return g;
@@ -412,22 +376,9 @@ void RGLRUBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     const Tensor go = gate(*gate_o_);
     Tensor       v  = ctx.ws->take(s);
     ops::mul(gi, u, v);
-    Tensor h0 = ctx.ws->take(bd);
-    Tensor hs = ctx.ws->take(s);
-    if (o_.carry && state_.defined() && state_.shape() == bd) {
-        ops::copy(state_, h0);
-    } else {
-        ops::fill(h0, 0.0F);
-    }
-    if (o_.carry) {
-        if (!state_.defined() || !(state_.shape() == bd)) {
-            state_ = Tensor::zeros(bd, DType::F32, x.device());
-        }
-        ops::rglru_fwd(v, gr, nu_->value, h0, hs, state_, o_.c);
-    } else {
-        Tensor last = ctx.ws->take(bd);
-        ops::rglru_fwd(v, gr, nu_->value, h0, hs, last, o_.c);
-    }
+    auto [h0, last] = begin_state(state_, o_.carry, bd, x.device(), *ctx.ws);
+    Tensor hs       = ctx.ws->take(s);
+    ops::rglru_fwd(v, gr, nu_->value, h0, hs, last, o_.c);
     Tensor z = ctx.ws->take(s);
     ops::mul(hs, go, z);  // read gate
     const Tensor f = (*ffn_out_)((*ffn_in_)((*read_)(z, ctx), ctx), ctx);

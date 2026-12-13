@@ -26,6 +26,8 @@
 
 #include <cstdio>
 
+#include "ml/base.hpp"
+
 namespace ml::prof {
 
 inline constexpr double kTranscendentalFlops = 10.0;
@@ -42,7 +44,6 @@ int            current_node();
 void           close_kernel(
               int node, const char* name, bool gpu, double wall, double device, double flops, double bytes
           );
-double now();
 }  // namespace detail
 
 inline bool enabled() {
@@ -69,12 +70,12 @@ public:
     Scope(const char* name, const char* tag = nullptr) {
         if (detail::g_enabled) {
             node_ = detail::open_scope(name, tag);
-            t0_   = detail::now();
+            t0_   = monotonic_seconds();
         }
     }
     ~Scope() {
         if (node_ >= 0) {
-            detail::close_scope(node_, detail::now() - t0_);
+            detail::close_scope(node_, monotonic_seconds() - t0_);
         }
     }
     Scope(const Scope&)            = delete;
@@ -93,7 +94,7 @@ public:
           bytes_(bytes) {
         if (detail::g_enabled) {
             node_             = detail::current_node();
-            t0_               = detail::now();
+            t0_               = monotonic_seconds();
             dev0_             = detail::g_device_seconds;
             prev_             = detail::g_current;
             detail::g_current = this;
@@ -104,7 +105,7 @@ public:
             return;
         }
         // Nested records (an op calling another op) are not counted twice.
-        const double wall   = detail::now() - t0_ - child_wall_;
+        const double wall   = monotonic_seconds() - t0_ - child_wall_;
         const double device = detail::g_device_seconds - dev0_ - child_device_;
         detail::close_kernel(node_, name_, gpu_, wall, device, flops_, bytes_);
         detail::g_current = prev_;

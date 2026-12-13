@@ -27,12 +27,6 @@ std::size_t dtype_size(DType t);
 const char* dtype_name(DType t);  // safetensors names: "F32", "F16", "I32", "I8", "U8"
 bool        dtype_from_name(std::string_view s, DType& out);
 
-enum class Precision : std::uint8_t {
-    F32,   // reference
-    F16,   // fp16 storage of bounded activations, fp32 accumulation (later)
-    Int8,  // int8 weights, u8 activations, int32 accumulation (later)
-};
-
 enum class DeviceKind : std::uint8_t { Cpu, IGpu };
 
 struct Device {
@@ -46,6 +40,8 @@ struct Device {
 std::string device_name(Device d);
 Device      device_from_name(const std::string& name);  // "cpu" or "igpu"
 bool        device_available(Device d);  // iGPU: backend built, GPU present, kernels built
+
+double monotonic_seconds();  // for measuring durations; the zero point is arbitrary
 
 // xoshiro256** seeded by splitmix64: fast, reproducible, good enough for init and shuffles.
 class Rng {

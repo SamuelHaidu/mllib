@@ -153,9 +153,8 @@ void SinCosDense::forward(const Tensor& x, Tensor& y, Context& ctx) {
     ops::gemm(x, w_->value, z);  // z = x W
     if (o_.input_temp) {
         ops::gemm(x, temp_w_->value, c);  // cos_t = x w_t
-        ops::temperature_fwd(
-            c, temp_g_->value, temp_b_->value, u, t
-        );  // t = softplus(g cos_t) + softplus(b)
+        // t = softplus(g cos_t) + softplus(b)
+        ops::temperature_fwd(c, temp_g_->value, temp_b_->value, u, t);
     } else {
         Tensor sb = ctx.ws->take({o_.groups});
         ops::softplus_fwd(temp_b_->value, sb);

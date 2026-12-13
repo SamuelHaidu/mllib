@@ -1,7 +1,6 @@
 #include "ml/model.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -14,11 +13,6 @@
 namespace ml {
 
 namespace {
-
-double now() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
 
 // Running means of every logged value over an epoch.
 class Means {
@@ -155,7 +149,7 @@ History Model::fit(Dataset& train, FitOptions o) {
         for (auto& c : o.callbacks) {
             c->on_epoch_begin(*this, e);
         }
-        const double t0 = now();
+        const double t0 = monotonic_seconds();
         Means        m;
         double       last_lr = 0;
         for (std::int64_t i = 0; i < info.steps_per_epoch; ++i) {
@@ -180,7 +174,7 @@ History Model::fit(Dataset& train, FitOptions o) {
                 logs.set("val_" + k, v);
             }
         }
-        logs.set("time", now() - t0);
+        logs.set("time", monotonic_seconds() - t0);
         epoch_ = e + 1;  // before callbacks: a checkpoint saved now resumes at the next epoch
         for (auto& c : o.callbacks) {
             c->on_epoch_end(*this, e, logs);

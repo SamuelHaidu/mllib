@@ -1,9 +1,9 @@
 #include "ml/profile.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "igpu/backend.hpp"
@@ -47,7 +47,7 @@ struct State {
         nodes.assign(1, Node{});
         nodes[0].name = "total";
         stack.assign(1, 0);
-        t0 = detail::now();
+        t0 = monotonic_seconds();
     }
 };
 
@@ -71,11 +71,6 @@ void add(KernelStats& e, const KernelStats& k) {
 }  // namespace
 
 namespace detail {
-
-double now() {
-    using C = std::chrono::steady_clock;
-    return std::chrono::duration<double>(C::now().time_since_epoch()).count();
-}
 
 int open_scope(const char* name, const char* tag) {
     State&      s      = state();
@@ -138,7 +133,7 @@ void close_kernel(
 
 void enable(bool on) {
     if (on && !detail::g_enabled) {
-        state().t0 = detail::now();
+        state().t0 = monotonic_seconds();
     }
     detail::g_enabled = on;
 }
@@ -164,13 +159,13 @@ double measure_fma() {
     constexpr long kIters = 20'000'000;
     double         best   = 0;
     for (int rep = 0; rep < 3; ++rep) {
-        const double t0 = detail::now();
+        const double t0 = monotonic_seconds();
         for (long it = 0; it < kIters; ++it) {
             for (v16& x : acc) {
                 x = x * a + b;
             }
         }
-        const double dt = detail::now() - t0;
+        const double dt = monotonic_seconds() - t0;
         best            = std::max(best, 2.0 * 16 * 12 * static_cast<double>(kIters) / dt);
     }
     volatile float sink = 0;
@@ -187,7 +182,7 @@ double measure_triad(std::size_t n, int reps) {
     const float        s    = vs;
     double             best = 0;
     for (int rep = 0; rep < 3; ++rep) {
-        const double t0 = detail::now();
+        const double t0 = monotonic_seconds();
         for (int r = 0; r < reps; ++r) {
             float*       pa = a.data();
             const float* pb = b.data();
@@ -197,7 +192,7 @@ double measure_triad(std::size_t n, int reps) {
             }
             b[static_cast<std::size_t>(r) % n] += 1e-7F;  // keep the loop from being collapsed
         }
-        const double dt = detail::now() - t0;
+        const double dt = monotonic_seconds() - t0;
         best            = std::max(best, 3.0 * 4.0 * static_cast<double>(n) * reps / dt);
     }
     volatile float sink = a[n / 2];
@@ -388,7 +383,7 @@ void print_kernels(
 
 void report(std::FILE* out) {
     const State&      s     = state();
-    const double      total = detail::now() - s.t0;
+    const double      total = monotonic_seconds() - s.t0;
     const std::string rule(124, '-');
 
     std::vector<KernelStats> cpu, gpu;

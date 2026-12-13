@@ -3,6 +3,7 @@
 
 #include "ml/io.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>

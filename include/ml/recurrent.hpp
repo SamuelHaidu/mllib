@@ -19,15 +19,15 @@ struct RecurrentBlockOptions {
     bool  carry     = false;        // final state = next forward's initial state (truncated BPTT)
     float eps       = 1e-6F;        // RMSNorm epsilon
     // Sphere variant: no RMSNorm, every projection (in, gates, out) on the unit sphere
-    // (SphereCols, Riemannian Adam), feed-forward = SinCosDense(d, ff) -> SinCosDense(ff, d),
-    // each with one learned temperature (input_temp = false).
-    // The residual stream is plain adds with no normalization; only the LRU state, nu, theta
-    // and the gate biases are Euclidean.
-    bool sphere     = false;
-    bool sincos_ffn = true;  // sphere variant: SinCos FFN, or false = SphereSwiGLU (nGPT FFN)
-    bool gelu_ffn =
-        false;  // SphereGELU (sphere variant, overrides sincos_ffn), or in the
-                // Euclidean block: Dense(d, ff) -> GELU -> Dense(ff, d) instead of SwiGLU
+    // (SphereCols, Riemannian Adam). The residual stream is plain adds with no normalization;
+    // only the LRU state, nu, theta and the gate biases are Euclidean.
+    bool sphere = false;
+    // Feed-forward branch:
+    //   Euclidean: SwiGLU, or with gelu_ffn Dense(d, ff) -> GELU -> Dense(ff, d).
+    //   Sphere: SphereGELU if gelu_ffn, else SinCosDense(d, ff) -> SinCosDense(ff, d) if
+    //   sincos_ffn (one learned temperature each, input_temp = false), else SphereSwiGLU.
+    bool sincos_ffn = true;
+    bool gelu_ffn   = false;
     // Sphere variant: bounded (nGPT) stream instead of plain adds. Both branches go
     //   x <- normalize(x + sigmoid(alpha) (normalize(branch) - x)),  alpha [d] learned per branch,
     // so the stream stays on the unit sphere (inputs must be unit: sphere Embedding).

@@ -1,6 +1,7 @@
 #include "ml/base.hpp"
 
 #include <array>
+#include <chrono>
 #include <numbers>
 #include <stdexcept>
 
@@ -10,6 +11,11 @@ namespace ml {
 
 void fail(const std::string& msg) {
     throw std::runtime_error("ml: " + msg);
+}
+
+double monotonic_seconds() {
+    using Clock = std::chrono::steady_clock;
+    return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
 }
 
 namespace {

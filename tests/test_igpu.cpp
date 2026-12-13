@@ -1,6 +1,7 @@
 // The iGPU backend against the CPU reference: every op on identical inputs (outputs and in-place
 // inputs compared), then a small nGPT trained a few steps on each device (same losses).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>

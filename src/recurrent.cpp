@@ -1,9 +1,8 @@
 #include "ml/recurrent.hpp"
 
-#include <cmath>
-
 #include "ml/ops.hpp"
 #include "ml/profile.hpp"
+#include "recurrent_state.hpp"
 
 namespace ml {
 
@@ -22,12 +21,8 @@ RecurrentBlock::RecurrentBlock(int d, RecurrentBlockOptions o)
         0 < o.r_min && o.r_min <= o.r_max && o.r_max < 1 && o.c > 0,
         "RecurrentBlock: need 0 < r_min <= r_max < 1 and c > 0"
     );
-    const int ff = o.ff > 0 ? o.ff : default_ff(d);
-    // |lambda|^c = r  <=>  nu = log(-log(r) / c)
-    const auto nu = [&o](float r) {
-        return std::log(-std::log(r) / o.c);
-    };
-    const Manifold m = o.sphere ? Manifold::SphereCols : Manifold::Euclidean;
+    const int      ff = o.ff > 0 ? o.ff : default_ff(d);
+    const Manifold m  = o.sphere ? Manifold::SphereCols : Manifold::Euclidean;
     if (!o.sphere) {
         norm1_ = &add_module<RMSNorm>("norm1", d, o.eps);
     }
@@ -35,7 +30,7 @@ RecurrentBlock::RecurrentBlock(int d, RecurrentBlockOptions o)
     gate_i_ = &add_module<Dense>("gate_i", d, ws_, DenseOptions{.manifold = m});
     gate_r_ = &add_module<Dense>("gate_r", d, w_, DenseOptions{.manifold = m});
     gate_o_ = &add_module<Dense>("gate_o", d, ws_, DenseOptions{.manifold = m});
-    nu_     = &add_param("nu", {w_}, Init::linspace(nu(o.r_min), nu(o.r_max)));
+    nu_     = &add_param("nu", {w_}, decay_init(o.r_min, o.r_max, o.c));
     if (o.complex) {
         theta_ = &add_param("theta", {w_}, Init::linspace(0.0F, o.max_phase / o.c));
     }
@@ -92,22 +87,8 @@ void RecurrentBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     const Tensor go = gate(*gate_o_, sw);
     Tensor       v  = ctx.ws->take(sw);
     ops::mul(gi, u, v);
-    Tensor h0 = ctx.ws->take(bs);
-    Tensor hs = ctx.ws->take(sw);
-    if (o_.carry && state_.defined() && state_.shape() == bs) {
-        ops::copy(state_, h0);
-    } else {
-        ops::fill(h0, 0.0F);
-    }
-    Tensor last;
-    if (o_.carry) {
-        if (!state_.defined() || !(state_.shape() == bs)) {
-            state_ = Tensor::zeros(bs, DType::F32, x.device());
-        }
-        last = state_;
-    } else {
-        last = ctx.ws->take(bs);
-    }
+    auto [h0, last] = begin_state(state_, o_.carry, bs, x.device(), *ctx.ws);
+    Tensor hs       = ctx.ws->take(sw);
     if (o_.complex) {
         ops::crglru_fwd(v, gr, nu_->value, theta_->value, h0, hs, last, o_.c);
     } else {
@@ -240,10 +221,7 @@ PairRecurrentBlock::PairRecurrentBlock(int d, PairRecurrentBlockOptions o)
         0 < o.r_min && o.r_min <= o.r_max && o.r_max < 1 && o.c > 0,
         "PairRecurrentBlock: need 0 < r_min <= r_max < 1 and c > 0"
     );
-    const int  ff = o.ff > 0 ? o.ff : 2 * d;
-    const auto nu = [&o](float r) {
-        return std::log(-std::log(r) / o.c);
-    };
+    const int           ff = o.ff > 0 ? o.ff : 2 * d;
     const DenseOptions  sphere{.manifold = Manifold::SphereCols};
     const SinCosOptions fixed{.input_temp = false};
     if (o.simple) {
@@ -261,7 +239,7 @@ PairRecurrentBlock::PairRecurrentBlock(int d, PairRecurrentBlockOptions o)
     if (!o.simple) {
         gate_o_ = &add_module<Dense>("gate_read", d, w_, sphere);
     }
-    nu_    = &add_param("nu", {w_}, Init::linspace(nu(o.r_min), nu(o.r_max)));
+    nu_    = &add_param("nu", {w_}, decay_init(o.r_min, o.r_max, o.c));
     theta_ = &add_param("theta", {w_}, Init::linspace(0.0F, o.max_phase / o.c));
     ML_CHECK(!o.linear_io || o.simple, "PairRecurrentBlock: linear_io needs simple");
     if (o.linear_io) {
@@ -303,22 +281,8 @@ void PairRecurrentBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
         ops::pair_mul_fwd(x, gw, v);
     }
     const Tensor gr = gate(*gate_r_, x);
-    Tensor       h0 = ctx.ws->take(bs);
-    Tensor       hs = ctx.ws->take(s);
-    if (o_.carry && state_.defined() && state_.shape() == bs) {
-        ops::copy(state_, h0);
-    } else {
-        ops::fill(h0, 0.0F);
-    }
-    Tensor last;
-    if (o_.carry) {
-        if (!state_.defined() || !(state_.shape() == bs)) {
-            state_ = Tensor::zeros(bs, DType::F32, x.device());
-        }
-        last = state_;
-    } else {
-        last = ctx.ws->take(bs);
-    }
+    auto [h0, last] = begin_state(state_, o_.carry, bs, x.device(), *ctx.ws);
+    Tensor hs       = ctx.ws->take(s);
     ops::crglru_fwd(v, gr, nu_->value, theta_->value, h0, hs, last, o_.c);
     Tensor go;
     Tensor read = ctx.ws->take(s);

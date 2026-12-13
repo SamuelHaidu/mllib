@@ -1,6 +1,6 @@
 #include "ml/callbacks.hpp"
 
-#include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -13,11 +13,6 @@ namespace ml {
 namespace fs = std::filesystem;
 
 namespace {
-double now() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-
 std::string fmt_time(double s) {
     char buf[32];
     if (s < 60) {
@@ -94,12 +89,12 @@ void ProgressBar::on_epoch_begin(Model& /*m*/, int epoch) {
         std::printf("Epoch %d/%d\n", epoch + 1, info_.epochs);
     }
     std::fflush(stdout);
-    t0_        = now();
+    t0_        = monotonic_seconds();
     last_draw_ = -1;
 }
 
 void ProgressBar::draw(std::int64_t done, const Logs& logs, bool final) {
-    const double       el     = now() - t0_;
+    const double       el     = monotonic_seconds() - t0_;
     const std::int64_t total  = info_.steps_per_epoch;
     const double       per    = done > 0 ? el / static_cast<double>(done) : 0;
     const int          digits = static_cast<int>(std::to_string(total).size());
@@ -142,7 +137,7 @@ void ProgressBar::on_batch_end(Model& /*m*/, std::int64_t batch, const Logs& ste
     if (!tty_) {
         return;  // files get the epoch line only
     }
-    const double t = now();
+    const double t = monotonic_seconds();
     if (t - last_draw_ < 0.1 && batch + 1 < info_.steps_per_epoch) {
         return;
     }

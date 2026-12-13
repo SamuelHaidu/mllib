@@ -171,8 +171,8 @@ private:
 };
 
 // nGPT-style GELU feed-forward: unit-column weights, learned per-unit scale s (init 1) times
-// sqrt(d) on the pre-activation, L2-normalized output:  y = normalize(W_down gelu(s sqrt(d) x
-// W_up)).
+// sqrt(d) on the pre-activation, L2-normalized output:
+//   y = normalize(W_down gelu(s sqrt(d) x W_up))
 class SphereGELU final : public Layer {
 public:
     SphereGELU(int d, int ff);
