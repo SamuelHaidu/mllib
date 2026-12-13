@@ -4,6 +4,7 @@
 
 #include "igpu/ops_igpu.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -1190,7 +1191,53 @@ void embedding_fwd(const Tensor& ids, const Tensor& w, Tensor& y, int n, int d, 
 }
 
 void embedding_bwd(const Tensor& ids, const Tensor& dy, Tensor& dw, int n, int d, int vocab) {
-    rt().run("embed_bwd", g(std::int64_t{vocab} * d), kLocal, f(ids), f(dy), f(dw), n, d, vocab);
+    // Group the token positions by id with a counting sort on the host. Memory is shared, so the
+    // GPU reads the result in place; the sort takes microseconds, less than launching one on the
+    // GPU.
+    const std::int32_t*       id = ids.i32();  // waits for the queue
+    std::vector<std::int32_t> start(static_cast<std::size_t>(vocab) + 1, 0);
+    const auto                valid = [&](int r) {
+        return id[r] >= 0 && id[r] < vocab;
+    };
+    for (int r = 0; r < n; ++r) {
+        if (valid(r)) {
+            ++start[static_cast<std::size_t>(id[r]) + 1];
+        }
+    }
+    Tensor        table  = temp(std::int64_t{n} + (3 * std::int64_t{std::min(n, vocab)}));
+    std::int32_t* order  = reinterpret_cast<std::int32_t*>(table.raw());
+    std::int32_t* group  = order + n;  // (id, first, count) of every id that occurs
+    int           groups = 0;
+    for (int v = 0; v < vocab; ++v) {
+        const std::int32_t count = start[static_cast<std::size_t>(v) + 1];
+        const std::int32_t first = start[static_cast<std::size_t>(v)];
+        if (count > 0) {
+            group[(3 * groups) + 0] = v;
+            group[(3 * groups) + 1] = first;
+            group[(3 * groups) + 2] = count;
+            ++groups;
+        }
+        start[static_cast<std::size_t>(v) + 1] += first;
+    }
+    for (int r = 0; r < n; ++r) {
+        if (valid(r)) {
+            order[start[static_cast<std::size_t>(id[r])]++] = r;
+        }
+    }
+    if (groups > 0) {
+        const std::size_t threads  = static_cast<std::size_t>(groups) * g((d + 63) / 64);
+        const auto        order_at = f(table);
+        rt().run(
+            "embed_bwd",
+            threads * 16,
+            16,
+            order_at,
+            order_at + static_cast<std::uint32_t>(n),
+            f(dy),
+            f(dw),
+            d
+        );
+    }
     done();
 }
 

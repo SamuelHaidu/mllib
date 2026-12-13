@@ -986,15 +986,24 @@ kernel void embed_fwd(global float* A, uint ids, uint w, uint y, int n, int d, i
     A[y + id] = (t >= 0 && t < vocab) ? A[w + t * d + j] : 0.0f;
 }
 
-// One work-item per (vocab row, dim): no races, O(vocab d n) work (fine for small vocabs).
-kernel void embed_bwd(global float* A, uint ids, uint dy, uint dw, int n, int d, int vocab) {
-    const int id = get_global_id(0);
-    if (id >= vocab * d) return;
-    const int v = id / d, j = id % d;
-    float s = 0.0f;
-    for (int r = 0; r < n; ++r)
-        if (I(A)[ids + r] == v) s += A[dy + r * d + j];
-    A[dw + id] += s;
+// dw[id] += the gradient rows of that id's tokens. The host groups the token positions by id
+// (ops_igpu.cpp): `order` lists them, group g = (id, first, count) at groups + 3 g. One SIMD16
+// thread per group and 64 columns, so no two threads write the same element.
+ROW_THREAD kernel void embed_bwd(global float* A, uint order, uint groups, uint dy, uint dw, int d) {
+    const int  slabs = (d + 63) / 64, l = get_sub_group_local_id();
+    const int  at    = get_group_id(0), col = (at % slabs) * 64;
+    const uint g     = groups + 3 * (at / slabs);
+    const int  id = I(A)[g], first = I(A)[g + 1], count = I(A)[g + 2];
+    float4 s = 0.0f;
+    for (int r = first; r < first + count; ++r) {
+        const uint row = dy + I(A)[order + r] * d + col;  // may read up to 63 floats past the row
+        s += as_float4(intel_sub_group_block_read4((global const uint*)(A + row)));
+    }
+    const float v[4] = {s.s0, s.s1, s.s2, s.s3};
+    for (int c = 0; c < 4; ++c) {
+        const int j = col + 16 * c + l;
+        if (j < d) A[dw + id * d + j] += v[c];
+    }
 }
 
 // ---- losses and metrics: per-row partials, summed on the host ------------------------------
