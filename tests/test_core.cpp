@@ -148,6 +148,29 @@ void test_sphere_adam() {
     CHECK(adam.steps() == 20);
 }
 
+// An optimizer bound a second time (a model compiled again) must forget the first parameters.
+void test_muon_rebind() {
+    const auto weight = [](std::int64_t rows, std::int64_t cols) {
+        ml::Parameter p;
+        p.name  = "w";
+        p.shape = {rows, cols};
+        p.decay = true;
+        p.value = ml::Tensor::zeros(p.shape);
+        p.grad  = ml::Tensor::zeros(p.shape);
+        ml::ops::fill(p.grad, 1.0F);
+        return p;
+    };
+    ml::Parameter first = weight(8, 24), second = weight(16, 4);
+    ml::Adam      opt(0.01F, ml::AdamConfig{.muon = true});
+    opt.bind({&first});
+    opt.step();
+    const float before = first.value.f32()[0];
+    opt.bind({&second});
+    CHECK(std::abs(opt.step() - 8.0F) < 1e-5F);  // the gradient norm of `second`
+    CHECK(second.value.f32()[0] != 0.0F);
+    CHECK(first.value.f32()[0] == before);
+}
+
 // Muon: one step from zero momentum moves W by lr * 0.2 sqrt(max(r, c)) * O with O close to
 // orthogonal (Newton-Schulz quintic: singular values roughly in [0.7, 1.2]). Wide and tall shapes.
 void test_muon() {
@@ -215,5 +238,6 @@ int main() {
     test_schedule();
     test_sphere_adam();
     test_muon();
+    test_muon_rebind();
     TEST_MAIN_END();
 }

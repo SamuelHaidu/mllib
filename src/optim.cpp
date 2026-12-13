@@ -51,6 +51,8 @@ void Adam::bind(const std::vector<Parameter*>& params) {
     params_.clear();
     m_.clear();
     v_.clear();
+    muon_.clear();
+    grads_.clear();
     for (Parameter* p : params) {
         if (!p->trainable) {
             continue;
