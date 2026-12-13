@@ -85,6 +85,16 @@ std::size_t cols(int n) {  // one 256-wide work-group per column
     return static_cast<std::size_t>(n) * 256;
 }
 
+// Calls fn(offset, length) for pieces of a tensor of n elements: one GPU thread handles each, so
+// big and small tensors share the GPU evenly.
+template <class F>
+void for_chunks(std::int64_t n, F fn) {
+    constexpr std::int64_t kChunk = 2048;
+    for (std::int64_t at = 0; at < n; at += kChunk) {
+        fn(static_cast<std::uint32_t>(at), static_cast<std::uint32_t>(std::min(kChunk, n - at)));
+    }
+}
+
 std::uint32_t mask_off(const Tensor& mask) {
     return mask.defined() ? f(mask) : 0U;
 }
@@ -1384,45 +1394,41 @@ void dot_acc(const Tensor& x, const Tensor& y, Tensor& out) {
 }
 
 void sum_squares_acc(const std::vector<const Tensor*>& xs, Tensor& out) {
-    // Descriptor table of (offset, length) pairs, rebuilt only when the tensor set changes.
+    // Table of (offset, length) chunks, rebuilt only when the tensor set changes.
     static std::vector<std::uint32_t> key;
     static Tensor                     table, part;
     std::vector<std::uint32_t>        now;
-    now.reserve(xs.size() * 2);
     for (const Tensor* x : xs) {
-        now.push_back(f(*x));
-        now.push_back(static_cast<std::uint32_t>(x->numel()));
+        for_chunks(x->numel(), [&](std::uint32_t at, std::uint32_t n) {
+            now.insert(now.end(), {f(*x) + at, n});
+        });
     }
     if (now != key) {
         Tensor host =
             Tensor::empty({static_cast<std::int64_t>(now.size())}, DType::I32, Device::cpu());
         std::memcpy(host.i32(), now.data(), now.size() * sizeof(std::uint32_t));
         table = host.to(Device::igpu());
-        part  = temp(static_cast<std::int64_t>(xs.size()));
+        part  = temp(static_cast<std::int64_t>(now.size() / 2));
         key   = now;
     }
-    const int count = static_cast<int>(xs.size());
-    rt().run("sumsq_multi", static_cast<std::size_t>(count) * 256, 256, f(table), f(part));
+    const int count = static_cast<int>(now.size() / 2);
+    rt().run("sumsq_multi", static_cast<std::size_t>(count) * 16, 16, f(table), f(part));
     rt().run("reduce_into", 1, 1, f(part), count, f(out));
     done();
 }
 
 void adam_multi(const std::vector<ops::AdamItem>& items, const cpu::AdamArgs& a) {
-    // Table of (w, g, m, v, n, decay) per parameter, rebuilt only when the set changes.
+    // Table of (w, g, m, v, n, decay) chunks, rebuilt only when the set of parameters changes.
     static std::vector<std::uint32_t> key;
     static Tensor                     table;
     std::vector<std::uint32_t>        now;
-    now.reserve(items.size() * 6);
     for (const ops::AdamItem& it : items) {
-        now.insert(
-            now.end(),
-            {f(*it.w),
-             f(*it.g),
-             f(*it.m),
-             f(*it.v),
-             static_cast<std::uint32_t>(it.w->numel()),
-             it.decay ? 1U : 0U}
-        );
+        for_chunks(it.w->numel(), [&](std::uint32_t at, std::uint32_t n) {
+            now.insert(
+                now.end(),
+                {f(*it.w) + at, f(*it.g) + at, f(*it.m) + at, f(*it.v) + at, n, it.decay ? 1U : 0U}
+            );
+        });
     }
     if (now != key) {
         Tensor host =
@@ -1433,8 +1439,8 @@ void adam_multi(const std::vector<ops::AdamItem>& items, const cpu::AdamArgs& a)
     }
     rt().run(
         "adam_multi",
-        items.size() * 64,
-        64,
+        now.size() / 6 * 16,
+        16,
         f(table),
         a.lr,
         a.beta1,

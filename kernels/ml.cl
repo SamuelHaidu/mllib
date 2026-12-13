@@ -1143,31 +1143,39 @@ inline float adam_u(global float* A, uint m, uint v, uint i, float gi, float b1,
     return (mi / bias1) / (sqrt(vi / bias2) + eps);
 }
 
-// Adam over a table of (w, g, m, v, n, decay) entries: one 64-lane work-group per entry; zeroes g.
-kernel void adam_multi(global float* A, uint table, float lr, float b1, float b2, float eps, float wd,
-                       float bias1, float bias2) {
+// Adam over a table of (w, g, m, v, n, decay) chunks, one thread per chunk; zeroes g. Chunks start at
+// multiples of 16 floats from the (64-byte aligned) start of their tensor.
+ROW_THREAD kernel void adam_multi(global float* A, uint table, float lr, float b1, float b2, float eps,
+                                  float wd, float bias1, float bias2) {
     global const uint* e = (global const uint*)(A + table) + 6 * get_group_id(0);
     const uint  w = e[0], g = e[1], m = e[2], v = e[3];
     const int   n = (int)e[4];
-    const float keep = e[5] ? 1.0f - lr * wd : 1.0f;
-    for (int i = get_local_id(0); i < n; i += 64) {
-        const float u = adam_u(A, m, v, i, A[g + i], b1, b2, eps, bias1, bias2);
-        A[w + i] = A[w + i] * keep - lr * u;
-        A[g + i] = 0.0f;
+    const float keep = e[5] ? 1.0f - lr * wd : 1.0f, ib1 = 1.0f / bias1, ib2 = 1.0f / bias2;
+    for (int i = 0; i < n; i += 16) {
+        const float gi = LOAD16(g + i);
+        const float mi = mad(b1, LOAD16(m + i), (1.0f - b1) * gi);
+        const float vi = mad(b2, LOAD16(v + i), (1.0f - b2) * gi * gi);
+        const float u  = mi * ib1 / (sqrt(vi * ib2) + eps);
+        store_lanes(A, m + i, mi, n - i);
+        store_lanes(A, v + i, vi, n - i);
+        store_lanes(A, w + i, LOAD16(w + i) * keep - lr * u, n - i);
+        store_lanes(A, g + i, 0.0f, n - i);
     }
 }
 
-// One 256-lane work-group per tensor of a (offset, length) table: part[t] = ||x_t||^2.
-kernel void sumsq_multi(global float* A, uint table, uint part) {
-    local float red[256];
-    const int   t = get_group_id(0), l = get_local_id(0);
-    global const uint* tb = (global const uint*)(A + table);
-    const uint  x = tb[2 * t];
-    const int   n = (int)tb[2 * t + 1];
+// part[c] = ||chunk c||^2 over a table of (offset, length) chunks, one thread per chunk.
+ROW_THREAD kernel void sumsq_multi(global float* A, uint table, uint part) {
+    const int c = get_group_id(0), l = get_sub_group_local_id();
+    global const uint* tb = (global const uint*)(A + table) + 2 * c;
+    const uint  x = tb[0];
+    const int   n = (int)tb[1];
     float       s = 0.0f;
-    for (int i = l; i < n; i += 256) s = mad(A[x + i], A[x + i], s);
-    s = group_sum256(s, red);
-    if (l == 0) A[part + t] = s;
+    for (int i = 0; i < n; i += 16) {
+        const float v = LOAD16(x + i);
+        if (i + l < n) s = mad(v, v, s);
+    }
+    s = sub_group_reduce_add(s);
+    if (l == 0) A[part + c] = s;
 }
 
 kernel void reduce_into(global float* A, uint part, int n, uint out) {  // out[0] += sum(part)
