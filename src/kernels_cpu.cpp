@@ -561,7 +561,7 @@ void attention_bwd(
     ds.resize(z(T));
     for (int b = 0; b < B; ++b) {
         for (int h = 0; h < H; ++h) {
-            float dth = 0;
+            double dth = 0;  // a long sum of terms that mostly cancel
             for (int i = 0; i < T; ++i) {
                 const std::size_t ri  = (z(b) * z(T) + z(i)) * z(d) + z(h) * z(dh);
                 const float*      p   = probs + ((z(b) * z(H) + z(h)) * z(T) + z(i)) * z(T);
@@ -593,10 +593,10 @@ void attention_bwd(
                         dqi[e] += tau[h] * dsj * kj[e];
                         dkj[e] += tau[h] * dsj * qi[e];
                     }
-                    dth += dsj * qk;
+                    dth += static_cast<double>(dsj) * qk;
                 }
             }
-            dtau[h] += dth;
+            dtau[h] += static_cast<float>(dth);
         }
     }
 }
@@ -679,7 +679,7 @@ void attention_band_bwd(
     ds.resize(z(W));
     for (int b = 0; b < B; ++b) {
         for (int h = 0; h < H; ++h) {
-            float dth = 0;
+            double dth = 0;  // a long sum of terms that mostly cancel
             for (int i = 0; i < T; ++i) {
                 const std::size_t ri  = (z(b) * z(T) + z(i)) * z(d) + z(h) * z(dh);
                 const float*      p   = probs + ((z(b) * z(H) + z(h)) * z(T) + z(i)) * z(W);
@@ -706,10 +706,10 @@ void attention_band_bwd(
                         dq[ri + z(e)] += tau[h] * dsw * k[rj + z(e)];
                         dk[rj + z(e)] += tau[h] * dsw * qi[e];
                     }
-                    dth += dsw * qk;
+                    dth += static_cast<double>(dsw) * qk;
                 }
             }
-            dtau[h] += dth;
+            dtau[h] += static_cast<float>(dth);
         }
     }
 }
