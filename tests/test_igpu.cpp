@@ -242,7 +242,8 @@ void ops_match() {
           {1, 50, 2, 33},
           {2, 100, 2, 100},
           {2, 128, 4, 32},
-          {3, 250, 2, 36}}) {
+          {3, 250, 2, 36},
+          {7, 254, 7, 32}}) {
         const Shape       x{a.B, a.T, a.H * a.dh};
         const std::string name =
             "attention fwd + bwd, T " + std::to_string(a.T) + " head " + std::to_string(a.dh);

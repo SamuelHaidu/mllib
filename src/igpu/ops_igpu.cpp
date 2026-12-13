@@ -348,15 +348,16 @@ int round_up(int n, int multiple) {
 // always have the same length (Runtime::Tile).
 struct HeadProducts {
     int B, T, H, dh;
-    int S = round_up(T, 32);   // side of a table: ops::attention_probs_shape
-    int D = round_up(dh, 16);  // length of the sums over dh
-    int W = H * dh;
+    int S     = round_up(T, 32);   // side of a table: ops::attention_probs_shape
+    int D     = round_up(dh, 16);  // length of the sums over dh
+    int W     = H * dh;
+    int first = 0, last = B;  // the batches the products and softmax below work on
 
     using Tiles = std::vector<Runtime::Tile>;
 
     struct Source {
         const Tensor& x;     // [B, T, W]
-        Tensor        last;  // its last batch followed by zeros, or undefined
+        Tensor        tail;  // its last batch followed by zeros, or undefined
     };
 
     static bool fits(int T, int dh) { return T >= 32 && dh >= 32 && dh % 4 == 0; }
@@ -367,9 +368,9 @@ struct HeadProducts {
         }
         const int           rows = S + 1;  // sums over dh run into the next row
         const std::uint32_t from = f(x) + static_cast<std::uint32_t>(std::int64_t{B - 1} * T * W);
-        Tensor              last = temp(std::int64_t{rows} * W);
-        rt().run("resize", g(rows) * 16, 16, from, f(last), 1, T, W, rows, W);
-        return {x, last};
+        Tensor              tail = temp(std::int64_t{rows} * W);
+        rt().run("resize", g(rows) * 16, 16, from, f(tail), 1, T, W, rows, W);
+        return {x, tail};
     }
 
     Off table(const Tensor& t, int b, int h, int row, int col) const {
@@ -381,7 +382,7 @@ struct HeadProducts {
         return x.arena_offset() + static_cast<Off>(at * 4);
     }
     Off rows(const Source& s, int b, int h, int row, int col) const {
-        return s.last.defined() && b == B - 1 ? rows(s.last, 0, h, row, col)
+        return s.tail.defined() && b == B - 1 ? rows(s.tail, 0, h, row, col)
                                               : rows(s.x, b, h, row, col);
     }
 
@@ -390,8 +391,8 @@ struct HeadProducts {
     template <class F>
     Tiles tiles(int columns, F tile) const {
         Tiles out;
-        out.reserve(g(std::int64_t{B} * H * (S / 16) * (round_up(columns, 32) / 32)));
-        for (int b = 0; b < B; ++b) {
+        out.reserve(g(std::int64_t{last - first} * H * (S / 16) * (round_up(columns, 32) / 32)));
+        for (int b = first; b < last; ++b) {
             for (int h = 0; h < H; ++h) {
                 for (int block = 0; block < T; block += 32) {
                     const int top = std::min(block, T - 32);
@@ -449,7 +450,7 @@ struct HeadProducts {
         // Column T - 32 of the table is only aligned if T is a multiple of 4. Otherwise the last
         // block starts at S - 32, and as its rows end beyond T they are computed aside.
         const bool   aside = T % 4 != 0;
-        const Tensor last  = aside ? temp(std::int64_t{B} * 32 * W) : Tensor{};
+        const Tensor ends  = aside ? temp(std::int64_t{B} * 32 * W) : Tensor{};
         rt().gemmt_tiles(tiles(dh, [&](Tiles& list, int b, int h, int row, int col, bool end) {
             int from = row / 32 * 32;
             Off to   = rows(y, b, h, row, col);
@@ -459,7 +460,7 @@ struct HeadProducts {
                 row              = from + second;
                 if (aside) {
                     const std::int64_t at = ((std::int64_t{b} * 32 + second) * W) + (h * dh) + col;
-                    to                    = last.arena_offset() + static_cast<Off>(at * 4);
+                    to                    = ends.arena_offset() + static_cast<Off>(at * 4);
                 }
             }
             list.push_back(
@@ -477,11 +478,11 @@ struct HeadProducts {
             rt().run2(
                 "put_last_rows",
                 g(round_up(W, 16)),
-                g(B * (T - from)),
+                g((last - first) * (T - from)),
                 16,
                 1,
-                f(last),
-                f(y),
+                f(ends) + static_cast<std::uint32_t>(first * 32 * W),
+                f(y) + static_cast<std::uint32_t>(std::int64_t{first} * T * W),
                 T,
                 W,
                 from
@@ -490,13 +491,43 @@ struct HeadProducts {
     }
 
     void softmax(const Tensor& t, const Tensor& tau) const {
-        rt().run("attn_softmax", row_threads(), 16, f(t), f(tau), H, T, S);
+        rt().run("attn_softmax", row_threads(), 16, first_row(t, S), f(tau), H, T, S);
     }
     void softmax_bwd(const Tensor& probs, const Tensor& ds, const Tensor& tau, const Tensor& dtp)
         const {
-        rt().run("attn_softmax_bwd", row_threads(), 16, f(probs), f(ds), f(tau), f(dtp), H, T, S);
+        rt().run(
+            "attn_softmax_bwd",
+            row_threads(),
+            16,
+            first_row(probs, S),
+            first_row(ds, S),
+            f(tau),
+            first_row(dtp, 1),
+            H,
+            T,
+            S
+        );
     }
-    std::size_t row_threads() const { return g(std::int64_t{B} * H * S * 16); }
+    std::size_t   row_threads() const { return g(std::int64_t{last - first} * H * S * 16); }
+    std::uint32_t first_row(const Tensor& t, int row_size) const {
+        return f(t) + static_cast<std::uint32_t>(std::int64_t{first} * H * S * row_size);
+    }
+
+    // work(group) for groups of batches, one after the other. With their scores (up to about 3
+    // million) still in the L3 cache, softmax and the products after it run faster. Long sequences
+    // do not fit, and large heads gain nothing: one group. Measured with bench/attention.
+    template <class F>
+    void in_groups(F work) const {
+        constexpr int kScores = 3 << 20;
+        const int     most    = T <= 512 && dh <= 64 ? std::max(1, kScores / (H * S * S)) : B;
+        const int     groups = (B + most - 1) / most, length = (B + groups - 1) / groups;
+        for (int from = 0; from < B; from += length) {
+            HeadProducts group = *this;
+            group.first        = from;
+            group.last         = std::min(B, from + length);
+            work(group);
+        }
+    }
 };
 
 // The shortest sequences are faster in one work-group per head, with everything in local memory.
@@ -617,9 +648,12 @@ void attention_fwd(
     }
     const HeadProducts p{B, T, H, dh};
     const auto         xq = p.source(q, dh % 16 != 0), xv = p.source(v, T % 16 != 0);
-    p.outer(xq, p.transposed(k), probs);
-    p.softmax(probs, tau);
-    p.apply(probs, xv, o);
+    const Tensor       kt = p.transposed(k);
+    p.in_groups([&](const HeadProducts& group) {
+        group.outer(xq, kt, probs);
+        group.softmax(probs, tau);
+        group.apply(probs, xv, o);
+    });
     done();
 }
 
@@ -804,11 +838,14 @@ void attention_bwd(
     const Tensor       dtp = temp(std::int64_t{B} * H * p.S);
     const auto         xq = p.source(q, T % 4 != 0), xk = p.source(k, T % 16 != 0);
     const auto         xo = p.source(d_o, T % 4 != 0 || dh % 16 != 0);
-    p.outer(xo, p.transposed(v), ds);
-    p.softmax_bwd(probs, ds, tau, dtp);
-    p.apply(ds, xk, dq);
-    p.apply_transposed(ds, xq, dk);
-    p.apply_transposed(probs, xo, dv);
+    const Tensor       vt = p.transposed(v);
+    p.in_groups([&](const HeadProducts& group) {
+        group.outer(xo, vt, ds);
+        group.softmax_bwd(probs, ds, tau, dtp);
+        group.apply(ds, xk, dq);
+        group.apply_transposed(ds, xq, dk);
+        group.apply_transposed(probs, xo, dv);
+    });
     rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, p.S);
     done();
 }
