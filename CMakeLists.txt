@@ -128,7 +128,7 @@ endif()
 
 # ---- examples, tests (top-level builds) ----------------------------------------------------
 if(ML_BUILD_EXAMPLES)
-  foreach(e logreg induction ngpt_copy ngpt_arith)
+  foreach(e logreg induction ngpt_copy ngpt_arith llama)
     add_executable(${e} examples/${e}/main.cpp)
     target_link_libraries(${e} PRIVATE ml::ml ml_options)
     target_compile_definitions(${e} PRIVATE ML_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")

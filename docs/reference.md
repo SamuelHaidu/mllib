@@ -51,6 +51,7 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | `ML_CHECK(cond, msg)` | Fails with `file:line: msg` when `cond` is false |
 | `DType` | `F32, F16, I32, I8, U8`; `dtype_size`, `dtype_name` (safetensors names), `dtype_from_name` |
 | `Device` | `Device::cpu()`, `Device::igpu(i)`; `device_name(d)` |
+| `device_memory_used(d)` | Bytes of iGPU memory in use (0 for the CPU) |
 | `monotonic_seconds()` | Clock for measuring durations |
 | `Rng(seed)` | xoshiro256**: `next()`, `below(n)`, `uniform()` in [0, 1), `normal()` |
 
@@ -218,7 +219,8 @@ mllib/
   kernels/        OpenCL C kernels
   tools/isagen    generator of the assembly GEMMs
   scripts/        setup_toolchain.sh
-  examples/       logreg (smoke test), induction, ngpt_copy, ngpt_arith (benchmark of opt/)
+  examples/       logreg (smoke test), induction, ngpt_copy, ngpt_arith (benchmark of opt/),
+                  llama (reference model, with a PyTorch comparison)
   tests/          one executable per area, consumer/ (a project that uses the library)
   opt/            kernel optimization search: tool, plan, history
 ```

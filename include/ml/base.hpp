@@ -40,6 +40,9 @@ struct Device {
 std::string device_name(Device d);
 Device      device_from_name(const std::string& name);  // "cpu" or "igpu"
 bool        device_available(Device d);  // iGPU: backend built, GPU present, kernels built
+// Bytes of GPU memory in use: live tensors plus the runtime's own buffers. Not tracked on the
+// CPU (0). Constant from step to step once training has warmed up.
+std::size_t device_memory_used(Device d);
 
 double monotonic_seconds();  // for measuring durations; the zero point is arbitrary
 

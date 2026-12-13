@@ -28,6 +28,9 @@ std::byte* base() {
 void sync() {
     Runtime::get().sync();
 }
+std::size_t memory_used() {
+    return Runtime::get().memory_used();
+}
 void measure_peaks(double& gflops, double& dram_gbs, double& cache_gbs) {
     Runtime::get().measure_peaks(gflops, dram_gbs, cache_gbs);
 }
@@ -55,6 +58,9 @@ std::byte* base() {
     missing();
 }
 void sync() {
+}
+std::size_t memory_used() {
+    return 0;
 }
 void measure_peaks(double& gflops, double& dram_gbs, double& cache_gbs) {
     gflops = dram_gbs = cache_gbs = 0;

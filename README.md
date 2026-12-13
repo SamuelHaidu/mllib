@@ -136,7 +136,8 @@ target_link_libraries(my_experiment PRIVATE ml::ml)
 | Tools | Roofline profiler for CPU and iGPU, gradient checker, kernel optimization log |
 
 The [examples](examples) train a logistic regression, a sequence-copy transformer, an induction-head
-benchmark, and a transformer that learns integer arithmetic.
+benchmark, a transformer that learns integer arithmetic, and a standard Llama with a script that
+trains the same model in PyTorch, to compare speed, memory and results.
 
 ## Documentation
 

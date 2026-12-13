@@ -304,6 +304,14 @@ void Runtime::release(Off off) {
     }
 }
 
+std::size_t Runtime::memory_used() const {
+    std::size_t total = std::size_t{max_jobs_} * sizeof(Job);
+    for (const Block& b : used_) {
+        total += b.size;
+    }
+    return total;
+}
+
 // ---- kernels ---------------------------------------------------------------------------------
 
 cl_kernel Runtime::kernel(const char* name) {

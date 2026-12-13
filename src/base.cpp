@@ -64,6 +64,10 @@ bool device_available(Device d) {
     return d.kind == DeviceKind::Cpu || igpu::available();
 }
 
+std::size_t device_memory_used(Device d) {
+    return d.kind == DeviceKind::Cpu ? 0 : igpu::memory_used();
+}
+
 std::string device_name(Device d) {
     return (d.kind == DeviceKind::Cpu ? "cpu:" : "igpu:") + std::to_string(d.index);
 }

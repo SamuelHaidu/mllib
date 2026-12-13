@@ -46,6 +46,8 @@ public:
     // after every block (the assembly reads a little past the end). Not zeroed.
     Off  allocate(std::size_t bytes);
     void release(Off off);
+    // Bytes of live arena blocks (tensors and reused temporaries) plus the job table.
+    std::size_t memory_used() const;
 
     // C[m,n] (+)= A[m,k] B[k,n], strides in floats. Assembly when the shape and alignment fit.
     void gemm(Off a, int lda, Off b, int ldb, Off c, int ldc, int m, int n, int k, bool acc);

@@ -4,7 +4,8 @@ Generic C++20 training library (static, target `ml::ml`). Experiments live in th
 repositories and vendor this one: no experiment code, datasets or run directories here.
 
 - Pure C++20 (clang >= 18, CMake, Ninja) on Linux and Windows; OS-specific code only in
-  `src/platform.cpp`. No torch / ML libraries.
+  `src/platform.cpp`. No torch / ML libraries, except in scripts that
+  compare against PyTorch (`examples/llama`).
 - Before finishing a change run `cmake --workflow --preset check` (format, build, tests, use from
   another project) and `cmake --workflow --preset asan`. `cmake --build --preset format` formats.
 - Every layer has a hand-written backward: add a `gradcheck` in `tests/test_layers.cpp`. Every
