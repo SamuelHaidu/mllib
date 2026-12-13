@@ -333,7 +333,15 @@ void sphere_project(const Tensor& w, Tensor& g, bool by_cols);
 void sphere_normalize(Tensor& w, bool by_cols);
 // One Riemannian Adam step for a unit-sphere parameter, fused: project g onto the tangent space,
 // Adam update (no weight decay), retract (renormalize), then zero g.
-void sphere_adam(Tensor& w, Tensor& g, Tensor& m, Tensor& v, const cpu::AdamArgs& a, bool by_cols);
+// All parameters at once: on the iGPU one launch for the unit columns and one for the unit rows.
+struct SphereAdamItem {
+    Tensor* w;
+    Tensor* g;
+    Tensor* m;
+    Tensor* v;
+    bool    by_cols;  // unit columns, else unit rows
+};
+void sphere_adam(const std::vector<SphereAdamItem>& items, const cpu::AdamArgs& a);
 // Adam for a list of Euclidean parameters at once (then zero their grads). a.weight_decay applies
 // to the entries with decay[i] set. On the iGPU this is one launch.
 struct AdamItem {

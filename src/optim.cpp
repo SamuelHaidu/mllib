@@ -137,19 +137,21 @@ float Adam::step() {
     a.eps   = c_.eps;
     a.bias1 = 1.0F - std::pow(c_.beta1, static_cast<float>(step_));
     a.bias2 = 1.0F - std::pow(c_.beta2, static_cast<float>(step_));
-    std::vector<ops::AdamItem> flat;
+    std::vector<ops::AdamItem>       flat;
+    std::vector<ops::SphereAdamItem> sphere;
     for (std::size_t i = 0; i < params_.size(); ++i) {
-        Parameter& p      = *params_[i];
-        const bool sphere = p.manifold != Manifold::Euclidean;
+        Parameter& p = *params_[i];
         if (muon_[i].on) {
             continue;  // all Muon matrices together below
         }
-        if (sphere) {  // project, update, retract, zero grad (one fused op)
-            ops::sphere_adam(p.value, p.grad, m_[i], v_[i], a, p.manifold == Manifold::SphereCols);
+        if (p.manifold != Manifold::Euclidean) {
+            const bool by_cols = p.manifold == Manifold::SphereCols;
+            sphere.push_back({&p.value, &p.grad, &m_[i], &v_[i], by_cols});
             continue;
         }
         flat.push_back({&p.value, &p.grad, &m_[i], &v_[i], p.decay});
     }
+    ops::sphere_adam(sphere, a);  // project, update, retract
     a.weight_decay = c_.weight_decay;
     if (!flat.empty()) {
         ops::adam_multi(flat, a);  // all Euclidean parameters in one call

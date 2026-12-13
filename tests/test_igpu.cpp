@@ -566,12 +566,20 @@ void ops_match() {
          rnd({37, 70}, 53),
          rnd({37, 70}, 54),
          rnd({37, 70}, 55, 0, 1),
-         rnd({37, 70}, 56, 0, 1)},
+         rnd({37, 70}, 56, 0, 1),
+         rnd({9, 48}, 57),  // fewer rows than threads
+         rnd({9, 48}, 58),
+         rnd({9, 48}, 59, 0, 1),
+         rnd({9, 48}, 60, 0, 1)},
         {},
         [](auto& in, auto&) {
             ml::cpu::AdamArgs a{0.01F, 0.9F, 0.999F, 1e-8F, 0.0F, 0.1F, 0.001F};
-            o::sphere_adam(in[0], in[1], in[2], in[3], a, true);
-            o::sphere_adam(in[4], in[5], in[6], in[7], a, false);
+            o::sphere_adam(
+                {{&in[0], &in[1], &in[2], &in[3], true},
+                 {&in[4], &in[5], &in[6], &in[7], false},
+                 {&in[8], &in[9], &in[10], &in[11], true}},
+                a
+            );
             ml::cpu::AdamArgs b{0.01F, 0.9F, 0.999F, 1e-8F, 0.1F, 0.1F, 0.001F};
             o::adam_multi(
                 {{&in[0], &in[1], &in[2], &in[3], true}, {&in[4], &in[5], &in[6], &in[7], false}}, b

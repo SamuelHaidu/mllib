@@ -277,15 +277,6 @@ void   sphere_project(const Tensor& w, Tensor& g, int rows, int cols, bool by_co
 void   sphere_normalize(Tensor& w, int rows, int cols, bool by_cols);
 void   sum_squares_acc(const std::vector<const Tensor*>& xs, Tensor& out);
 void   adam_multi(const std::vector<ops::AdamItem>& items, const cpu::AdamArgs& a);
-void   sphere_adam(
-      Tensor&              w,
-      Tensor&              g,
-      Tensor&              m,
-      Tensor&              v,
-      const cpu::AdamArgs& a,
-      int                  rows,
-      int                  cols,
-      bool                 by_cols
-  );
+void   sphere_adam(const std::vector<ops::SphereAdamItem>& items, const cpu::AdamArgs& a);
 
 }  // namespace ml::igpu

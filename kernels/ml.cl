@@ -1079,15 +1079,6 @@ kernel void dot_part(global float* A, uint x, uint y, int n, uint part) {
     if (l == 0) A[part + get_group_id(0)] = s[0];
 }
 
-inline float adam_u(global float* A, uint m, uint v, uint i, float gi, float b1, float b2, float eps,
-                    float bias1, float bias2) {
-    const float mi = b1 * A[m + i] + (1.0f - b1) * gi;
-    const float vi = b2 * A[v + i] + (1.0f - b2) * gi * gi;
-    A[m + i] = mi;
-    A[v + i] = vi;
-    return (mi / bias1) / (sqrt(vi / bias2) + eps);
-}
-
 // Adam over a table of (w, g, m, v, n, decay) chunks, one thread per chunk; zeroes g. Chunks start at
 // multiples of 16 floats from the (64-byte aligned) start of their tensor.
 ROW_THREAD kernel void adam_multi(global float* A, uint table, float lr, float b1, float b2, float eps,
@@ -1167,62 +1158,74 @@ kernel void sphere_normalize(global float* A, uint w, int rows, int cols, int by
     for (int i = 0; i < len; ++i) A[w + base + i * step] *= inv;
 }
 
-// Fused Riemannian Adam (project, update, retract, zero grad); no weight decay on the sphere.
-
-// Unit rows: one 32-lane work-group per row. global = rows * 32, local = 32.
-kernel void sphere_adam_rows(global float* A, uint w, uint g, uint m, uint v, int rows, int cols, float lr,
-                             float b1, float b2, float eps, float bias1, float bias2) {
-    local float red[SC_WG];
-    const int   r = get_group_id(0), l = get_local_id(0);
-    const uint  base = r * cols;
-    float       d = 0.0f;
-    for (int i = l; i < cols; i += SC_WG) d = mad(A[w + base + i], A[g + base + i], d);
-    d = wg_sum32(d, red);
-    float ss = 0.0f;
-    for (int i = l; i < cols; i += SC_WG) {
-        const uint  at = base + i;
-        const float gi = A[g + at] - d * A[w + at];
-        const float wi = A[w + at] - lr * adam_u(A, m, v, at, gi, b1, b2, eps, bias1, bias2);
-        A[w + at] = wi;
-        A[g + at] = 0.0f;
-        ss = mad(wi, wi, ss);
-    }
-    const float inv = rsqrt(fmax(wg_sum32(ss, red), 1e-24f));
-    for (int i = l; i < cols; i += SC_WG) A[w + base + i] *= inv;
+// Riemannian Adam on unit vectors: project the gradient onto the tangent space, update, scale back to
+// length 1, zero the gradient. No weight decay: the length is fixed. One launch for all parameters.
+inline float sphere_adam_step(global float* A, uint w, uint g, uint m, uint v, float along, int lanes,
+                              float lr, float b1, float b2, float eps, float ib1, float ib2) {
+    const float wi = LOAD16(w), gi = LOAD16(g) - along * wi;
+    const float mi = mad(b1, LOAD16(m), (1.0f - b1) * gi);
+    const float vi = mad(b2, LOAD16(v), (1.0f - b2) * gi * gi);
+    const float out = wi - lr * mi * ib1 / (sqrt(vi * ib2) + eps);
+    store_lanes(A, m, mi, lanes);
+    store_lanes(A, v, vi, lanes);
+    store_lanes(A, w, out, lanes);
+    store_lanes(A, g, 0.0f, lanes);
+    return out;
 }
 
-// Unit columns: work-groups of 32 columns x 8 row slices. global = (ceil32(cols), 8), local = (32, 8).
-inline float slice_sum8(float s, local float* red) {  // sum over the 8 slices of this column
-    const int x = get_local_id(0), y = get_local_id(1);
-    barrier(CLK_LOCAL_MEM_FENCE);
-    red[y * 32 + x] = s;
+// Sum over the threads of a work-group, lane by lane.
+inline float sum_threads(float s, local float* red) {
+    const int l = get_sub_group_local_id();
+    red[get_sub_group_id() * 16 + l] = s;
     barrier(CLK_LOCAL_MEM_FENCE);
     float t = 0.0f;
-    for (int k = 0; k < 8; ++k) t += red[k * 32 + x];
+    for (int k = 0; k < 16; ++k) t += red[k * 16 + l];
+    barrier(CLK_LOCAL_MEM_FENCE);
     return t;
 }
-kernel void sphere_adam_cols(global float* A, uint w, uint g, uint m, uint v, int rows, int cols, float lr,
-                             float b1, float b2, float eps, float bias1, float bias2) {
+
+// Unit columns. Table of (w, g, m, v, rows, stride, columns): up to 16 neighbouring columns, their rows
+// shared by the 16 threads of a work-group. The columns are read three times, so few are in progress
+// at once: they stay in the cache.
+__attribute__((intel_reqd_sub_group_size(16))) __attribute__((reqd_work_group_size(256, 1, 1)))
+kernel void sphere_adam_cols(global float* A, uint table, float lr, float b1, float b2, float eps,
+                             float bias1, float bias2) {
+    global const uint* e = (global const uint*)(A + table) + 7 * get_group_id(0);
+    const uint  w = e[0], g = e[1], m = e[2], v = e[3];
+    const int   rows = (int)e[4], stride = (int)e[5], lanes = (int)e[6], first = get_sub_group_id();
     local float red[256];
-    const int   c = get_global_id(0), y = get_local_id(1);
-    const bool  ok = c < cols;
-    float       d = 0.0f;
-    if (ok)
-        for (int i = y; i < rows; i += 8) d = mad(A[w + i * cols + c], A[g + i * cols + c], d);
-    d = slice_sum8(d, red);
-    float ss = 0.0f;
-    if (ok)
-        for (int i = y; i < rows; i += 8) {
-            const uint  at = i * cols + c;
-            const float gi = A[g + at] - d * A[w + at];
-            const float wi = A[w + at] - lr * adam_u(A, m, v, at, gi, b1, b2, eps, bias1, bias2);
-            A[w + at] = wi;
-            A[g + at] = 0.0f;
-            ss = mad(wi, wi, ss);
+    float       along = 0.0f, ss = 0.0f;
+    for (int i = first; i < rows; i += 16) along = mad(LOAD16(w + i * stride), LOAD16(g + i * stride), along);
+    along = sum_threads(along, red);
+    for (int i = first; i < rows; i += 16) {
+        const uint  at = i * stride;
+        const float x  = sphere_adam_step(A, w + at, g + at, m + at, v + at, along, lanes, lr, b1, b2, eps,
+                                          1.0f / bias1, 1.0f / bias2);
+        ss = mad(x, x, ss);
+    }
+    const float inv = rsqrt(fmax(sum_threads(ss, red), 1e-24f));
+    for (int i = first; i < rows; i += 16)
+        store_lanes(A, w + i * stride, LOAD16(w + i * stride) * inv, lanes);
+}
+
+// Unit rows. Table of (w, g, m, v, rows, n): some rows of n values, one after the other.
+ROW_THREAD kernel void sphere_adam_rows(global float* A, uint table, float lr, float b1, float b2,
+                                        float eps, float bias1, float bias2) {
+    global const uint* e = (global const uint*)(A + table) + 6 * get_group_id(0);
+    const int rows = (int)e[4], n = (int)e[5], l = get_sub_group_local_id();
+    for (int r = 0; r < rows; ++r) {
+        const uint w = e[0] + r * n, g = e[1] + r * n, m = e[2] + r * n, v = e[3] + r * n;
+        float      along = 0.0f, ss = 0.0f;
+        for (int i = 0; i < n; i += 16) along += i + l < n ? LOAD16(w + i) * LOAD16(g + i) : 0.0f;
+        along = sub_group_reduce_add(along);
+        for (int i = 0; i < n; i += 16) {
+            const float x = sphere_adam_step(A, w + i, g + i, m + i, v + i, along, n - i, lr, b1, b2, eps,
+                                             1.0f / bias1, 1.0f / bias2);
+            ss += i + l < n ? x * x : 0.0f;
         }
-    const float inv = rsqrt(fmax(slice_sum8(ss, red), 1e-24f));
-    if (ok)
-        for (int i = y; i < rows; i += 8) A[w + i * cols + c] *= inv;
+        const float inv = rsqrt(fmax(sub_group_reduce_add(ss), 1e-24f));
+        for (int i = 0; i < n; i += 16) store_lanes(A, w + i, LOAD16(w + i) * inv, n - i);
+    }
 }
 
 // ---- profiler peaks --------------------------------------------------------------------------

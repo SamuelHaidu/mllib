@@ -100,6 +100,25 @@ void for_chunks(std::int64_t n, F fn) {
     }
 }
 
+// A table of descriptors on the GPU, uploaded again only when its contents change (an optimizer
+// uses the same one at every step).
+class CachedTable {
+public:
+    std::uint32_t operator()(const std::vector<std::uint32_t>& rows) {
+        if (rows != rows_) {
+            Tensor host = Tensor::empty({n64(rows.size())}, DType::I32, Device::cpu());
+            std::memcpy(host.i32(), rows.data(), rows.size() * sizeof(std::uint32_t));
+            table_ = host.to(Device::igpu());
+            rows_  = rows;
+        }
+        return f(table_);
+    }
+
+private:
+    std::vector<std::uint32_t> rows_;
+    Tensor                     table_;
+};
+
 std::uint32_t mask_off(const Tensor& mask) {
     return mask.defined() ? f(mask) : 0U;
 }
@@ -1689,30 +1708,21 @@ void sum_squares_acc(const std::vector<const Tensor*>& xs, Tensor& out) {
 }
 
 void adam_multi(const std::vector<ops::AdamItem>& items, const cpu::AdamArgs& a) {
-    // Table of (w, g, m, v, n, decay) chunks, rebuilt only when the set of parameters changes.
-    static std::vector<std::uint32_t> key;
-    static Tensor                     table;
-    std::vector<std::uint32_t>        now;
+    static CachedTable         table;
+    std::vector<std::uint32_t> chunks;
     for (const ops::AdamItem& it : items) {
         for_chunks(it.w->numel(), [&](std::uint32_t at, std::uint32_t n) {
-            now.insert(
-                now.end(),
+            chunks.insert(
+                chunks.end(),
                 {f(*it.w) + at, f(*it.g) + at, f(*it.m) + at, f(*it.v) + at, n, it.decay ? 1U : 0U}
             );
         });
     }
-    if (now != key) {
-        Tensor host =
-            Tensor::empty({static_cast<std::int64_t>(now.size())}, DType::I32, Device::cpu());
-        std::memcpy(host.i32(), now.data(), now.size() * sizeof(std::uint32_t));
-        table = host.to(Device::igpu());
-        key   = now;
-    }
     rt().run(
         "adam_multi",
-        now.size() / 6 * 16,
+        chunks.size() / 6 * 16,
         16,
-        f(table),
+        table(chunks),
         a.lr,
         a.beta1,
         a.beta2,
@@ -1765,54 +1775,39 @@ void sphere_normalize(Tensor& w, int rows, int cols, bool by_cols) {
     done();
 }
 
-void sphere_adam(
-    Tensor&              w,
-    Tensor&              gr,
-    Tensor&              m,
-    Tensor&              v,
-    const cpu::AdamArgs& a,
-    int                  rows,
-    int                  cols,
-    bool                 by_cols
-) {
-    if (by_cols) {
-        rt().run2(
-            "sphere_adam_cols",
-            static_cast<std::size_t>((cols + 31) / 32 * 32),
-            8,
-            32,
-            8,
-            f(w),
-            f(gr),
-            f(m),
-            f(v),
-            rows,
-            cols,
-            a.lr,
-            a.beta1,
-            a.beta2,
-            a.eps,
-            a.bias1,
-            a.bias2
-        );
-    } else {
+void sphere_adam(const std::vector<ops::SphereAdamItem>& items, const cpu::AdamArgs& a) {
+    static CachedTable         col_table, row_table;
+    std::vector<std::uint32_t> by_cols, by_rows;
+    for (const ops::SphereAdamItem& it : items) {
+        const auto rows = static_cast<std::uint32_t>(it.w->shape().outer());
+        const auto cols = static_cast<std::uint32_t>(it.w->shape().inner());
+        const auto add  = [&](std::vector<std::uint32_t>& table, std::uint32_t at) {
+            table.insert(table.end(), {f(*it.w) + at, f(*it.g) + at, f(*it.m) + at, f(*it.v) + at});
+        };
+        if (it.by_cols) {
+            for (std::uint32_t c = 0; c < cols; c += 16) {
+                add(by_cols, c);
+                by_cols.insert(by_cols.end(), {rows, cols, std::min(16U, cols - c)});
+            }
+        } else {
+            const std::uint32_t some = std::max(1U, 2048 / cols);  // about 2048 values per thread
+            for (std::uint32_t r = 0; r < rows; r += some) {
+                add(by_rows, r * cols);
+                by_rows.insert(by_rows.end(), {std::min(some, rows - r), cols});
+            }
+        }
+    }
+    const auto run = [&](const char* kernel, std::size_t groups, int size, std::uint32_t table) {
+        const auto local = static_cast<std::size_t>(size);
         rt().run(
-            "sphere_adam_rows",
-            static_cast<std::size_t>(rows) * 32,
-            32,
-            f(w),
-            f(gr),
-            f(m),
-            f(v),
-            rows,
-            cols,
-            a.lr,
-            a.beta1,
-            a.beta2,
-            a.eps,
-            a.bias1,
-            a.bias2
+            kernel, groups * local, local, table, a.lr, a.beta1, a.beta2, a.eps, a.bias1, a.bias2
         );
+    };
+    if (!by_cols.empty()) {
+        run("sphere_adam_cols", by_cols.size() / 7, 256, col_table(by_cols));
+    }
+    if (!by_rows.empty()) {
+        run("sphere_adam_rows", by_rows.size() / 6, 16, row_table(by_rows));
     }
     done();
 }

@@ -1350,19 +1350,27 @@ void sphere_normalize(Tensor& w, bool by_cols) {
     cpu::sphere_normalize(w.f32(), rows, cols, by_cols);
 }
 
-void sphere_adam(Tensor& w, Tensor& g, Tensor& m, Tensor& v, const cpu::AdamArgs& a, bool by_cols) {
-    supported(w, "sphere_adam");
-    same_numel(w, g, "sphere_adam");
-    const int    rows = as_int(w.shape().outer()), cols = as_int(w.shape().inner());
-    const double n = dbl(w.numel());
-    ML_PROF_KERNEL("sphere_adam", (19.0 + kX) * n, kF * 9.0 * n);
-    ML_IGPU(w, igpu::sphere_adam(w, g, m, v, a, rows, cols, by_cols));
-    cpu::sphere_project(w.f32(), g.f32(), rows, cols, by_cols);
+void sphere_adam(const std::vector<SphereAdamItem>& items, const cpu::AdamArgs& a) {
+    if (items.empty()) {
+        return;
+    }
+    double n = 0;
+    for (const SphereAdamItem& it : items) {
+        supported(*it.w, "sphere_adam");
+        same_numel(*it.w, *it.g, "sphere_adam");
+        n += dbl(it.w->numel());
+    }
+    ML_PROF_KERNEL("sphere_adam", (19.0 + kX) * n, kF * 8.0 * n);
+    ML_IGPU(*items[0].w, igpu::sphere_adam(items, a));
     cpu::AdamArgs b = a;
     b.weight_decay  = 0.0F;
-    cpu::adam_step(w.f32(), g.f32(), m.f32(), v.f32(), w.numel(), b);
-    cpu::sphere_normalize(w.f32(), rows, cols, by_cols);
-    cpu::fill(g.f32(), g.numel(), 0.0F);
+    for (const SphereAdamItem& it : items) {
+        const int rows = as_int(it.w->shape().outer()), cols = as_int(it.w->shape().inner());
+        cpu::sphere_project(it.w->f32(), it.g->f32(), rows, cols, it.by_cols);
+        cpu::adam_step(it.w->f32(), it.g->f32(), it.m->f32(), it.v->f32(), it.w->numel(), b);
+        cpu::sphere_normalize(it.w->f32(), rows, cols, it.by_cols);
+        cpu::fill(it.g->f32(), it.g->numel(), 0.0F);
+    }
 }
 
 void scale(Tensor& x, float a) {
