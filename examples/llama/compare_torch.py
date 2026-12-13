@@ -198,7 +198,8 @@ def main():
             t0 = time.perf_counter()
         loss = loss_of(x, y)
         loss.backward()
-        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), t["clip_norm"])
+        # foreach=False: on Iris Xe torch._foreach_norm returns norms up to 2x too large (torch 2.12.1)
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), t["clip_norm"], foreach=False)
         opt.step()
         opt.zero_grad(set_to_none=True)
         log.append((loss.item(), norm.item()))  # mllib reads both every step too
