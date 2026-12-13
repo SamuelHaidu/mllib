@@ -1014,72 +1014,73 @@ void rglru_bwd(
 }
 
 namespace {
-LruDims gated_rglru_dims(const GatedRglru& x, const Tensor& h, const Tensor& z, const char* op) {
+LruDims gated_lru_dims(const GatedLru& x, const Tensor& h, const Tensor& z, const char* op) {
     supported(x.u, op);
-    for (const Tensor* t : {&x.i, &x.r, &x.o, &h, &z}) {
+    for (const Tensor* t : {&x.i, &x.o, &h, &z}) {
         same_shape(x.u, *t, op);
     }
-    const LruDims s = lru_dims(x.u, x.nu, x.h0, op);
-    for (const Tensor* t : {&x.bi, &x.br, &x.bo}) {
-        ML_CHECK(t->numel() == s.d, std::string(op) + ": a bias must be [d]");
-    }
+    const bool    cplx = x.theta.defined();
+    const LruDims s    = lru_dims(x.r, x.nu, x.h0, op, cplx ? 2 : 1);
+    const int     W    = cplx ? 2 * s.d : s.d;
+    ML_CHECK(
+        x.u.numel() == std::int64_t{s.B} * s.T * W && (!cplx || x.theta.numel() == s.d),
+        std::string(op) + ": expected u [B, T, d], or [B, T, 2 d] with theta [d]"
+    );
+    ML_CHECK(
+        x.bi.numel() == W && x.bo.numel() == W && x.br.numel() == s.d,
+        std::string(op) + ": the biases must be as wide as their gates"
+    );
     return s;
+}
+cpu::GatedLruArgs gated_lru_args(const GatedLru& x, const LruDims& s) {
+    return {
+        x.u.f32(),
+        x.i.f32(),
+        x.r.f32(),
+        x.o.f32(),
+        x.bi.f32(),
+        x.br.f32(),
+        x.bo.f32(),
+        x.nu.f32(),
+        x.theta.defined() ? x.theta.f32() : nullptr,
+        x.h0.f32(),
+        s.B,
+        s.T,
+        s.d,
+        x.c
+    };
 }
 }  // namespace
 
-void gated_rglru_fwd(const GatedRglru& x, Tensor& h, Tensor& last, Tensor& z) {
-    const LruDims s = gated_rglru_dims(x, h, z, "gated_rglru_fwd");
-    ML_CHECK(last.numel() == std::int64_t{s.B} * s.d, "gated_rglru_fwd: last must be [B, d]");
-    const double n = dbl(x.u.numel());
-    ML_PROF_KERNEL("gated_rglru_fwd", (11.0 + 5 * kX) * n, kF * 6.0 * n);
-    ML_IGPU(x.u, igpu::gated_rglru_fwd(x, h, last, z, s.B, s.T, s.d));
-    cpu::gated_rglru_fwd(
-        {x.u.f32(),
-         x.i.f32(),
-         x.r.f32(),
-         x.o.f32(),
-         x.bi.f32(),
-         x.br.f32(),
-         x.bo.f32(),
-         x.nu.f32(),
-         x.h0.f32(),
-         s.B,
-         s.T,
-         s.d,
-         x.c},
-        h.f32(),
-        last.f32(),
-        z.f32()
-    );
+void gated_lru_fwd(const GatedLru& x, Tensor& h, Tensor& last, Tensor& z) {
+    const LruDims s = gated_lru_dims(x, h, z, "gated_lru_fwd");
+    same_numel(x.h0, last, "gated_lru_fwd");
+    const bool   cplx = x.theta.defined();
+    const double n = dbl(x.r.numel()), bytes = kF * (cplx ? 11.0 : 6.0) * n;
+    ML_PROF_KERNEL("gated_lru_fwd", (cplx ? 25.0 + 10 * kX : 11.0 + 5 * kX) * n, bytes);
+    ML_IGPU(x.u, igpu::gated_lru_fwd(x, h, last, z, s.B, s.T, s.d));
+    cpu::gated_lru_fwd(gated_lru_args(x, s), h.f32(), last.f32(), z.f32());
 }
 
-void gated_rglru_bwd(
-    const GatedRglru& x, const Tensor& h, const Tensor& dz, GatedRglruGrads& grad
-) {
-    const LruDims s = gated_rglru_dims(x, h, dz, "gated_rglru_bwd");
-    for (const Tensor* t : {&grad.u, &grad.i, &grad.r, &grad.o}) {
-        same_shape(x.u, *t, "gated_rglru_bwd");
+void gated_lru_bwd(const GatedLru& x, const Tensor& h, const Tensor& dz, GatedLruGrads& grad) {
+    const LruDims s = gated_lru_dims(x, h, dz, "gated_lru_bwd");
+    same_shape(x.u, grad.u, "gated_lru_bwd");
+    same_shape(x.i, grad.i, "gated_lru_bwd");
+    same_shape(x.r, grad.r, "gated_lru_bwd");
+    same_shape(x.o, grad.o, "gated_lru_bwd");
+    same_numel(x.bi, grad.bi, "gated_lru_bwd");
+    same_numel(x.br, grad.br, "gated_lru_bwd");
+    same_numel(x.bo, grad.bo, "gated_lru_bwd");
+    same_numel(x.nu, grad.nu, "gated_lru_bwd");
+    const bool cplx = x.theta.defined();
+    if (cplx) {
+        same_numel(x.theta, grad.theta, "gated_lru_bwd");
     }
-    for (const Tensor* t : {&grad.bi, &grad.br, &grad.bo, &grad.nu}) {
-        ML_CHECK(t->numel() == s.d, "gated_rglru_bwd: gradients of nu and the biases must be [d]");
-    }
-    const double n = dbl(x.u.numel());
-    ML_PROF_KERNEL("gated_rglru_bwd", (33.0 + 6 * kX) * n, kF * 10.0 * n);
-    ML_IGPU(x.u, igpu::gated_rglru_bwd(x, h, dz, grad, s.B, s.T, s.d));
-    cpu::gated_rglru_bwd(
-        {x.u.f32(),
-         x.i.f32(),
-         x.r.f32(),
-         x.o.f32(),
-         x.bi.f32(),
-         x.br.f32(),
-         x.bo.f32(),
-         x.nu.f32(),
-         x.h0.f32(),
-         s.B,
-         s.T,
-         s.d,
-         x.c},
+    const double n = dbl(x.r.numel()), bytes = kF * (cplx ? 18.0 : 10.0) * n;
+    ML_PROF_KERNEL("gated_lru_bwd", (cplx ? 85.0 + 10 * kX : 33.0 + 6 * kX) * n, bytes);
+    ML_IGPU(x.u, igpu::gated_lru_bwd(x, h, dz, grad, s.B, s.T, s.d));
+    cpu::gated_lru_bwd(
+        gated_lru_args(x, s),
         h.f32(),
         dz.f32(),
         {grad.u.f32(),
@@ -1089,7 +1090,8 @@ void gated_rglru_bwd(
          grad.bi.f32(),
          grad.br.f32(),
          grad.bo.f32(),
-         grad.nu.f32()}
+         grad.nu.f32(),
+         cplx ? grad.theta.f32() : nullptr}
     );
 }
 
@@ -1121,6 +1123,69 @@ void lru_bwd(
     ML_IGPU(x, igpu::lru_bwd(x, nu, h0, h, dh, dx, dnu, s.B, s.T, s.d));
     cpu::lru_bwd(
         x.f32(), nu.f32(), h0.f32(), h.f32(), dh.f32(), dx.f32(), dnu.f32(), s.B, s.T, s.d
+    );
+}
+
+namespace {
+LruDims clru_dims(
+    const Tensor& x, const Tensor& nu, const Tensor& theta, const Tensor& h0, const char* op
+) {
+    supported(x, op);
+    ML_CHECK(
+        x.shape().rank() == 3 && x.shape()[2] == 2 * nu.numel() && theta.numel() == nu.numel(),
+        std::string(op) + ": expected x [B, T, 2w], nu [w], theta [w], got x " + x.shape().str()
+    );
+    ML_CHECK(h0.numel() == x.shape()[0] * x.shape()[2], std::string(op) + ": h0 must be [B, 2w]");
+    return {as_int(x.shape()[0]), as_int(x.shape()[1]), as_int(nu.numel())};
+}
+}  // namespace
+
+void clru_fwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    Tensor&       h,
+    Tensor&       last
+) {
+    const LruDims s = clru_dims(x, nu, theta, h0, "clru_fwd");
+    same_shape(x, h, "clru_fwd");
+    same_numel(h0, last, "clru_fwd");
+    ML_PROF_KERNEL("clru_fwd", 5.0 * dbl(x.numel()), kF * 2.0 * dbl(x.numel()));
+    ML_IGPU(x, igpu::clru_fwd(x, nu, theta, h0, h, last, s.B, s.T, s.d));
+    cpu::clru_fwd(x.f32(), nu.f32(), theta.f32(), h0.f32(), h.f32(), last.f32(), s.B, s.T, s.d);
+}
+
+void clru_bwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dx,
+    Tensor&       dnu,
+    Tensor&       dtheta
+) {
+    const LruDims s = clru_dims(x, nu, theta, h0, "clru_bwd");
+    same_shape(x, h, "clru_bwd");
+    same_shape(x, dh, "clru_bwd");
+    same_shape(x, dx, "clru_bwd");
+    ML_PROF_KERNEL("clru_bwd", 11.0 * dbl(x.numel()), kF * 4.0 * dbl(x.numel()));
+    ML_IGPU(x, igpu::clru_bwd(x, nu, theta, h0, h, dh, dx, dnu, dtheta, s.B, s.T, s.d));
+    cpu::clru_bwd(
+        x.f32(),
+        nu.f32(),
+        theta.f32(),
+        h0.f32(),
+        h.f32(),
+        dh.f32(),
+        dx.f32(),
+        dnu.f32(),
+        dtheta.f32(),
+        s.B,
+        s.T,
+        s.d
     );
 }
 

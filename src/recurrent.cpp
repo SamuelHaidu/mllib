@@ -23,18 +23,20 @@ RecurrentBlock::RecurrentBlock(int d, RecurrentBlockOptions o)
     );
     const int      ff = o.ff > 0 ? o.ff : default_ff(d);
     const Manifold m  = o.sphere ? Manifold::SphereCols : Manifold::Euclidean;
-    // real: gated_rglru adds the biases of the gates
-    const DenseOptions gate{.manifold = m, .caller_bias = !o.complex};
     if (!o.sphere) {
         norm1_ = &add_module<RMSNorm>("norm1", d, o.eps);
     }
-    in_     = &add_module<Dense>("in", d, ws_, DenseOptions{.bias = false, .manifold = m});
-    gate_i_ = &add_module<Dense>("gate_i", d, ws_, gate);
-    gate_r_ = &add_module<Dense>("gate_r", d, w_, gate);
-    gate_o_ = &add_module<Dense>("gate_o", d, ws_, gate);
-    nu_     = &add_param("nu", {w_}, decay_init(o.r_min, o.r_max, o.c));
+    in_ = &add_module<Dense>("in", d, ws_, DenseOptions{.bias = false, .manifold = m});
+    if (o.gated) {
+        const DenseOptions gate{.manifold = m, .caller_bias = true};  // gated_lru adds the biases
+        gate_i_ = &add_module<Dense>("gate_i", d, ws_, gate);
+        gate_r_ = &add_module<Dense>("gate_r", d, w_, gate);
+        gate_o_ = &add_module<Dense>("gate_o", d, ws_, gate);
+    }
+    const float c = o.gated ? o.c : 1.0F;
+    nu_           = &add_param("nu", {w_}, decay_init(o.r_min, o.r_max, c));
     if (o.complex) {
-        theta_ = &add_param("theta", {w_}, Init::linspace(0.0F, o.max_phase / o.c));
+        theta_ = &add_param("theta", {w_}, Init::linspace(0.0F, o.max_phase / c));
     }
     ML_CHECK(!o.sincos_out || o.sphere, "RecurrentBlock: sincos_out needs sphere");
     if (o.sincos_out) {
@@ -45,7 +47,12 @@ RecurrentBlock::RecurrentBlock(int d, RecurrentBlockOptions o)
     ML_CHECK(!o.bounded_stream || o.sphere, "RecurrentBlock: bounded_stream needs sphere");
     if (o.bounded_stream) {
         update1_ = &add_module<StreamUpdate>("update_mixer", d, o.update_rate);
-        update2_ = &add_module<StreamUpdate>("update_ffn", d, o.update_rate);
+        if (o.ffn) {
+            update2_ = &add_module<StreamUpdate>("update_ffn", d, o.update_rate);
+        }
+    }
+    if (!o.ffn) {
+        return;
     }
     if (o.sphere && o.gelu_ffn) {
         ffn_ = &add_module<SphereGELU>("ffn", d, ff);
@@ -76,41 +83,32 @@ void RecurrentBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     ML_CHECK(s.rank() == 3, "RecurrentBlock: expected [B, T, d], got " + s.str());
     const Shape  sw = s.with_last(ws_);
     const Shape  bs{s[0], ws_};
-    const Tensor n     = norm1_ != nullptr ? (*norm1_)(x, ctx) : x;
-    const Tensor u     = (*in_)(n, ctx);
-    auto [h0, last]    = begin_state(state_, o_.carry, bs, x.device(), *ctx.ws);
-    Tensor          hs = ctx.ws->take(sw);
-    Tensor          z  = ctx.ws->take(sw);  // hs through the read gate
-    ops::GatedRglru real;
-    Tensor          gi, gr, go, v;
-    if (o_.complex) {
-        const auto gate = [&](Dense& dense, const Shape& shape) {
-            Tensor pre = dense(n, ctx);
-            Tensor g   = ctx.ws->take(shape);
-            ops::sigmoid_fwd(pre, g);
-            return g;
-        };
-        gi = gate(*gate_i_, sw);
-        gr = gate(*gate_r_, s.with_last(w_));
-        go = gate(*gate_o_, sw);
-        v  = ctx.ws->take(sw);
-        ops::mul(gi, u, v);
-        ops::crglru_fwd(v, gr, nu_->value, theta_->value, h0, hs, last, o_.c);
-        ops::mul(hs, go, z);
+    const Tensor n   = norm1_ != nullptr ? (*norm1_)(x, ctx) : x;
+    const Tensor u   = (*in_)(n, ctx);
+    auto [h0, last]  = begin_state(state_, o_.carry, bs, x.device(), *ctx.ws);
+    Tensor        hs = ctx.ws->take(sw);
+    Tensor        z  = hs;  // what `out` reads: the state, through the output gate if there is one
+    ops::GatedLru lru;
+    lru.u  = u;
+    lru.nu = nu_->value;
+    lru.h0 = h0;
+    lru.c  = o_.c;
+    if (theta_ != nullptr) {
+        lru.theta = theta_->value;
+    }
+    if (o_.gated) {
+        lru.i  = (*gate_i_)(n, ctx);
+        lru.r  = (*gate_r_)(n, ctx);
+        lru.o  = (*gate_o_)(n, ctx);
+        lru.bi = gate_i_->bias()->value;
+        lru.br = gate_r_->bias()->value;
+        lru.bo = gate_o_->bias()->value;
+        z      = ctx.ws->take(sw);
+        ops::gated_lru_fwd(lru, hs, last, z);
+    } else if (o_.complex) {
+        ops::clru_fwd(u, lru.nu, lru.theta, h0, hs, last);
     } else {
-        real = {
-            .u  = u,
-            .i  = (*gate_i_)(n, ctx),
-            .r  = (*gate_r_)(n, ctx),
-            .o  = (*gate_o_)(n, ctx),
-            .bi = gate_i_->bias()->value,
-            .br = gate_r_->bias()->value,
-            .bo = gate_o_->bias()->value,
-            .nu = nu_->value,
-            .h0 = h0,
-            .c  = o_.c
-        };
-        ops::gated_rglru_fwd(real, hs, last, z);
+        ops::lru_fwd(u, lru.nu, h0, hs, last);
     }
     Tensor x1 = ctx.ws->take(s);
     Tensor mn, minv;
@@ -125,22 +123,20 @@ void RecurrentBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
         ops::copy(m, x1);
         ops::axpy(x, x1);  // x1 = x + mixer
     }
-    const Tensor f = (*ffn_)(norm2_ != nullptr ? (*norm2_)(x1, ctx) : x1, ctx);
-    if (update2_ != nullptr) {  // FFN outputs are unit already
-        update2_->forward(x1, f, y, ctx);
-    } else {
+    if (ffn_ == nullptr) {
         ops::copy(x1, y);
-        ops::axpy(f, y);  // y = x1 + ffn
+    } else {
+        const Tensor f = (*ffn_)(norm2_ != nullptr ? (*norm2_)(x1, ctx) : x1, ctx);
+        if (update2_ != nullptr) {  // FFN outputs are unit already
+            update2_->forward(x1, f, y, ctx);
+        } else {
+            ops::copy(x1, y);
+            ops::axpy(f, y);  // y = x1 + ffn
+        }
     }
     if (ctx.training) {
         x_shape_ = s;
-        real_    = real;
-        u_       = u;
-        i_       = gi;
-        r_       = gr;
-        o_gate_  = go;
-        v_       = v;
-        h0_      = h0;
+        lru_     = lru;
         hs_      = hs;
         mn_      = mn;
         minv_    = minv;
@@ -154,7 +150,9 @@ void RecurrentBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     const Shape  sw = s.with_last(ws_);
     // feed-forward branch: dx1 = dy + norm2'(ffn'(dy))
     Tensor dx1 = ctx.ws->take(s);
-    if (update2_ != nullptr) {
+    if (ffn_ == nullptr) {
+        ops::copy(dy, dx1);
+    } else if (update2_ != nullptr) {
         Tensor df = ctx.ws->take(s);
         update2_->backward(dy, dx1, df, ctx);
         Tensor tmp = ctx.ws->take(s);
@@ -167,7 +165,7 @@ void RecurrentBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     } else {
         ffn_->backward(dy, dx1, ctx);
     }
-    if (update2_ == nullptr) {
+    if (ffn_ != nullptr && update2_ == nullptr) {
         ops::axpy(dy, dx1);
     }
     // mixer branch: dres = gradient to x through the residual path, dm = to out's output
@@ -181,53 +179,41 @@ void RecurrentBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     }
     Tensor dz = ctx.ws->take(sw);
     out_->backward(dm, dz, ctx);
-    // everything below reads n = norm1(x): sum the four input gradients into dn
-    Tensor     dn       = ctx.ws->take(s);
-    Tensor     tmp      = ctx.ws->take(s);
-    const auto add_gate = [&](Dense& dense, const Tensor& dpre) {
-        dense.backward(dpre, tmp, ctx);
-        ops::axpy(tmp, dn);
-    };
-    if (o_.complex) {
-        Tensor dhs = ctx.ws->take(sw);
-        ops::mul(dz, o_gate_, dhs);  // z = hs * o
-        Tensor dgo = ctx.ws->take(sw);
-        ops::mul(dz, hs_, dgo);
-        Tensor dv  = ctx.ws->take(sw);
-        Tensor dgr = ctx.ws->take(s.with_last(w_));
-        ops::crglru_bwd(
-            v_, r_, nu_->value, theta_->value, h0_, hs_, dhs, dv, dgr, nu_->grad, theta_->grad, o_.c
-        );
-        Tensor du = ctx.ws->take(sw);
-        ops::mul(dv, i_, du);  // v = i * u
-        Tensor dgi = ctx.ws->take(sw);
-        ops::mul(dv, u_, dgi);
-        const auto through_sigmoid = [&](const Tensor& g, const Tensor& dg) {
-            Tensor dpre = ctx.ws->take(dg.shape());
-            ops::sigmoid_bwd(g, dg, dpre);
-            return dpre;
-        };
-        in_->backward(du, dn, ctx);
-        add_gate(*gate_i_, through_sigmoid(i_, dgi));
-        add_gate(*gate_r_, through_sigmoid(r_, dgr));
-        add_gate(*gate_o_, through_sigmoid(o_gate_, dgo));
-    } else {
+    // everything below reads n = norm1(x): sum the input gradients into dn
+    Tensor dn = ctx.ws->take(s);
+    if (o_.gated) {
         // the gradients take the place of what they are gradients of, not needed any more
-        ops::GatedRglruGrads grad{
-            .u  = real_.u,
-            .i  = real_.i,
-            .r  = real_.r,
-            .o  = real_.o,
-            .bi = gate_i_->bias()->grad,
-            .br = gate_r_->bias()->grad,
-            .bo = gate_o_->bias()->grad,
-            .nu = nu_->grad
+        ops::GatedLruGrads grad{
+            .u     = lru_.u,
+            .i     = lru_.i,
+            .r     = lru_.r,
+            .o     = lru_.o,
+            .bi    = gate_i_->bias()->grad,
+            .br    = gate_r_->bias()->grad,
+            .bo    = gate_o_->bias()->grad,
+            .nu    = nu_->grad,
+            .theta = theta_ != nullptr ? theta_->grad : Tensor{}
         };
-        ops::gated_rglru_bwd(real_, hs_, dz, grad);
+        ops::gated_lru_bwd(lru_, hs_, dz, grad);
         in_->backward(grad.u, dn, ctx);
+        Tensor     tmp      = ctx.ws->take(s);
+        const auto add_gate = [&](Dense& dense, const Tensor& dlogits) {
+            dense.backward(dlogits, tmp, ctx);
+            ops::axpy(tmp, dn);
+        };
         add_gate(*gate_i_, grad.i);
         add_gate(*gate_r_, grad.r);
         add_gate(*gate_o_, grad.o);
+    } else {
+        Tensor du = ctx.ws->take(sw);
+        if (o_.complex) {
+            ops::clru_bwd(
+                lru_.u, lru_.nu, lru_.theta, lru_.h0, hs_, dz, du, nu_->grad, theta_->grad
+            );
+        } else {
+            ops::lru_bwd(lru_.u, lru_.nu, lru_.h0, hs_, dz, du, nu_->grad);
+        }
+        in_->backward(du, dn, ctx);
     }
     if (norm1_ == nullptr) {  // n = x
         if (dx.defined()) {

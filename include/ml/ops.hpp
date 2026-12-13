@@ -146,20 +146,24 @@ void rglru_bwd(
 );
 
 // The same recurrence with its three gates in one pass over the data, s = sigmoid:
-//   h_t = a_t h_{t-1} + sqrt(1 - a_t^2) s(i_t + bi) u_t,  a_t = lambda^(c s(r_t + br)),
+//   h_t = a_t h_{t-1} + sqrt(1 - |a_t|^2) s(i_t + bi) u_t,  a_t = lambda^(c s(r_t + br)),
 //   z_t = s(o_t + bo) h_t.
-struct GatedRglru {
-    Tensor u, i, r, o;      // [B, T, d]: input; logits of the input, recurrence and output gates
-    Tensor bi, br, bo, nu;  // [d]
-    Tensor h0;              // [B, d]
+// Without theta the state is real, lambda = exp(-exp(nu)). With theta it is complex, lambda =
+// exp(-exp(nu) + i theta), and everything but r, br, nu and theta has 2 d entries per token: d real
+// parts, then d imaginary parts.
+struct GatedLru {
+    Tensor u, i, r, o;  // [B, T, d]: input; logits of the input, recurrence and output gates
+    Tensor bi, br, bo;  // [d]
+    Tensor nu, theta;   // [d]; theta undefined: real state
+    Tensor h0;          // [B, d]
     float  c = 8.0F;
 };
-struct GatedRglruGrads {
-    Tensor u, i, r, o;      // written; may be dz or the tensors of the same name in GatedRglru
-    Tensor bi, br, bo, nu;  // added to
+struct GatedLruGrads {
+    Tensor u, i, r, o;             // written; may be dz or the tensors of the same name in GatedLru
+    Tensor bi, br, bo, nu, theta;  // added to
 };
-void gated_rglru_fwd(const GatedRglru& x, Tensor& h, Tensor& last, Tensor& z);
-void gated_rglru_bwd(const GatedRglru& x, const Tensor& h, const Tensor& dz, GatedRglruGrads& grad);
+void gated_lru_fwd(const GatedLru& x, Tensor& h, Tensor& last, Tensor& z);
+void gated_lru_bwd(const GatedLru& x, const Tensor& h, const Tensor& dz, GatedLruGrads& grad);
 
 // Complex gated LRU (see kernels/cpu.hpp crglru_fwd): v, h [B, T, 2w] (w real parts then w
 // imaginary parts per token), r [B, T, w], nu, theta [w], h0, last [B, 2w].
@@ -283,6 +287,29 @@ void swiglu_bwd(const Tensor& z, const Tensor& dy, Tensor& dz);
 // Real diagonal LRU over x [B, T, d], decay per channel lambda = exp(-exp(nu)):
 //   h_t = lambda h_{t-1} + sqrt(1 - lambda^2) x_t, starting from h0 [B, d]; last = h_{T-1}.
 void lru_fwd(const Tensor& x, const Tensor& nu, const Tensor& h0, Tensor& h, Tensor& last);
+// Complex diagonal LRU over x [B, T, 2w] (w real parts, then w imaginary parts), one decay and one
+// rotation per channel: lambda = exp(-exp(nu) + i theta),
+//   h_t = lambda h_{t-1} + sqrt(1 - |lambda|^2) x_t, starting from h0 [B, 2w]; last = h_{T-1}.
+void clru_fwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    Tensor&       h,
+    Tensor&       last
+);
+// Writes dx; dnu, dtheta +=. h0 gets no gradient.
+void clru_bwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dx,
+    Tensor&       dnu,
+    Tensor&       dtheta
+);
 // Writes dx; dnu +=. h0 gets no gradient.
 void lru_bwd(
     const Tensor& x,

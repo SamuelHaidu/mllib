@@ -101,6 +101,8 @@ Raw pointers, row-major, no checks. `acc` = add into the output.
 | `sincos_fwd` / `sincos_bwd` | SinCos activation with per-row temperature and optional RoPE phase; backward from y (no sin / cos recomputed) |
 | `stream_update_fwd` / `stream_update_bwd` | `normalize(h + sigmoid(alpha)(y - h))` |
 | `attention_fwd` / `attention_bwd` | Causal attention `[B, T, H dh]`. `probs` is allocated by the caller with `attention_probs_shape`, and only `attention_bwd` reads it. `window > 0`: banded, memory and work O(T window) (tiled iGPU kernels) |
+| `gated_lru_fwd` / `gated_lru_bwd` | LRU with input, recurrence and output gates in one pass; real state, or complex with `theta` |
+| `clru_fwd` / `clru_bwd` | Complex diagonal LRU, `lambda = exp(-exp(nu) + i theta)` per channel |
 | `lru_fwd` / `lru_bwd` | Real diagonal LRU `h_t = lambda h_{t-1} + sqrt(1 - lambda^2) x_t`, `lambda = exp(-exp(nu))` per channel, initial state `[B, d]`, returns the last state |
 | `embedding_fwd` / `embedding_bwd` | Row gather / scatter-add |
 | `softmax_xent`, `token_accuracy` | Masked cross-entropy over integer targets |

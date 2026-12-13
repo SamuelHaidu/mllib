@@ -403,9 +403,21 @@ Every error is a `std::runtime_error` with the file and line, e.g.
 `layers.cpp:24: Dense(6, 4): input [5, 7]` or `config: unknown keys (typo?): train.epcohs`.
 Wrap `main` in `try { ... } catch (const std::exception& e)` as the example does.
 
-## Euclidean recurrent models (RMSNorm, SwiGLU, complex gated LRU)
+## Euclidean recurrent models (RMSNorm, SwiGLU, LRU)
 
-For conventional models without the sphere constraints. `RecurrentBlock` (`ml/recurrent.hpp`):
+For conventional models without the sphere constraints. `RecurrentBlock` (`ml/recurrent.hpp`) has the
+same shape and residual stream as `LlamaBlock`, so the two can be swapped or mixed:
+
+```cpp
+auto& blocks = add_module<ml::Sequential>("blocks");
+blocks.add<ml::RecurrentBlock>(d, ml::RecurrentBlockOptions{.complex = false, .gated = false});  // real LRU
+blocks.add<ml::RecurrentBlock>(d, ml::RecurrentBlockOptions{.gated = false});                    // complex LRU
+blocks.add<ml::RecurrentBlock>(d, ml::RecurrentBlockOptions{.complex = false});                  // RG-LRU (Griffin)
+blocks.add<ml::RecurrentBlock>(d);                                                               // complex, gated
+blocks.add<ml::LlamaBlock>(d, ml::LlamaBlockOptions{.heads = 4});                                // attention
+```
+
+With gates (the default):
 
 ```
 n  = RMSNorm(x)
@@ -418,6 +430,11 @@ x += SwiGLU(RMSNorm(x))
   channel decays and rotates; the recurrence gate `r` scales both (r = 0 freezes the channel).
   `theta` starts spread over `[0, max_phase / c]`.
 - `complex = false`: Griffin's real RG-LRU (`w` channels, decay only).
+- `gated = false`: the plain LRU of Orvieto et al.: no gates, `a = exp(-exp(nu) + i theta)` is the
+  same at every token. About 20% faster per step than with gates.
+- `ffn = false`: the recurrence only, without the SwiGLU branch (as in `LlamaBlock`).
+- A complex state has two numbers per channel: `width = d / 2` gives it the size of a real state of
+  width `d`.
 - Options: `width` (channels, 0 = d), `ff` (0 = 8 d / 3 rounded up to 32), `c`, `r_min`,
   `r_max`, `max_phase`, `carry` (keep the state across calls for truncated BPTT), `eps`.
 - Every weight is Euclidean, so `Adam` with `weight_decay` is plain AdamW here (the decay hits
@@ -431,7 +448,8 @@ with `model.type=recurrent` (`model.complex=false` for the real state):
 ./build/release/induction model.type=recurrent data.block=8
 ```
 
-Ops underneath (CPU and iGPU, checked against each other in `test_igpu`): `ops::crglru_fwd/bwd`,
+Ops underneath (CPU and iGPU, checked against each other in `test_igpu`): `ops::gated_lru_fwd/bwd`,
+`ops::clru_fwd/bwd`, `ops::lru_fwd/bwd`,
 `ops::rmsnorm_fwd/bwd`, `ops::swiglu_fwd/bwd`.
 
 ## LRU sidecar and sliding window

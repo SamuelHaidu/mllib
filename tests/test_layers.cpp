@@ -224,6 +224,21 @@ int main() {
         );
         expect_ok(b, random({2, 5, 8}, 34), "RecurrentBlock (real)");
     }
+    for (const bool cplx : {true, false}) {
+        ml::RecurrentBlock b(
+            8,
+            {.width = 6, .ff = 12, .complex = cplx, .gated = false, .r_min = 0.5F, .r_max = 0.95F}
+        );
+        expect_ok(
+            b,
+            random({2, 5, 8}, 48),
+            cplx ? "RecurrentBlock (complex LRU)" : "RecurrentBlock (real LRU)"
+        );
+    }
+    {
+        ml::RecurrentBlock b(8, {.width = 4, .ffn = false, .r_min = 0.5F, .r_max = 0.95F});
+        expect_ok(b, random({2, 5, 8}, 49), "RecurrentBlock (no FFN)");
+    }
     {
         ml::RecurrentBlock b(
             8, {.width = 4, .ff = 12, .r_min = 0.5F, .r_max = 0.95F, .sphere = true}

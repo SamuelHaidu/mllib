@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstring>
 #include <vector>
 
@@ -793,7 +794,112 @@ float logistic(float x) {
 }
 }  // namespace
 
-void gated_rglru_fwd(const GatedRglruArgs& x, float* h, float* last, float* out) {
+namespace {
+using Complex = std::complex<float>;
+
+struct Pairs {  // [w real parts | w imaginary parts] per row
+    const float* x;
+    int          w;
+    Complex      operator()(std::size_t row, int ch) const {
+        const std::size_t at = (row * 2 * z(w)) + z(ch);
+        return {x[at], x[at + z(w)]};
+    }
+};
+void put(float* x, int w, std::size_t row, int ch, Complex v) {
+    const std::size_t at = (row * 2 * z(w)) + z(ch);
+    x[at]                = v.real();
+    x[at + z(w)]         = v.imag();
+}
+Complex each(Complex a, Complex b) {  // real by real, imaginary by imaginary
+    return {a.real() * b.real(), a.imag() * b.imag()};
+}
+Complex logistic(Complex x) {
+    return {logistic(x.real()), logistic(x.imag())};
+}
+Complex slope(Complex g) {  // of the logistic, from its value
+    return {g.real() * (1.0F - g.real()), g.imag() * (1.0F - g.imag())};
+}
+
+void gated_clru_fwd(const GatedLruArgs& x, float* h, float* last, float* out) {
+    const int   w = x.d;
+    const Pairs u{x.u, w}, i{x.i, w}, o{x.o, w}, bi{x.bi, w}, bo{x.bo, w}, h0{x.h0, w};
+    for (int b = 0; b < x.B; ++b) {
+        for (int ch = 0; ch < w; ++ch) {
+            const Complex rate{-std::exp(x.nu[ch]), x.theta[ch]};  // log lambda
+            Complex       s = h0(z(b), ch);
+            for (int t = 0; t < x.T; ++t) {
+                const std::size_t row   = (z(b) * z(x.T)) + z(t);
+                const float       clock = x.c * logistic(x.r[(row * z(w)) + z(ch)] + x.br[ch]);
+                const float       in    = std::sqrt(-std::expm1(2.0F * clock * rate.real()));
+                s                       = (std::exp(clock * rate) * s)
+                    + (in * each(logistic(i(row, ch) + bi(0, ch)), u(row, ch)));
+                put(h, w, row, ch, s);
+                put(out, w, row, ch, each(logistic(o(row, ch) + bo(0, ch)), s));
+            }
+            put(last, w, z(b), ch, s);
+        }
+    }
+}
+
+void gated_clru_bwd(
+    const GatedLruArgs& x, const float* h, const float* dz, const GatedLruGradArgs& grad
+) {
+    const int   w = x.d;
+    const Pairs u{x.u, w}, i{x.i, w}, o{x.o, w}, bi{x.bi, w}, bo{x.bo, w}, h0{x.h0, w}, hs{h, w},
+        dy{dz, w};
+    for (int ch = 0; ch < w; ++ch) {
+        const Complex        rate{-std::exp(x.nu[ch]), x.theta[ch]};
+        std::complex<double> sum_i, sum_o, sum_rate;
+        double               sum_r = 0;
+        for (int b = 0; b < x.B; ++b) {
+            Complex g, a_next;
+            for (int t = x.T - 1; t >= 0; --t) {
+                const std::size_t row = (z(b) * z(x.T)) + z(t);
+                const Complex     gi = logistic(i(row, ch) + bi(0, ch)), ut = u(row, ch);
+                const Complex     go = logistic(o(row, ch) + bo(0, ch)), y = dy(row, ch);
+                const float       gr    = logistic(x.r[(row * z(w)) + z(ch)] + x.br[ch]);
+                const float       clock = x.c * gr;
+                const Complex     a     = std::exp(clock * rate);
+                const float       in =
+                    std::sqrt(std::max(-std::expm1(2.0F * clock * rate.real()), 1e-12F));
+                g      = each(go, y) + (std::conj(a_next) * g);
+                a_next = a;
+                // dL = Re(conj(g) dh): through a = exp(clock rate) and through `in`
+                const Complex prev  = t > 0 ? hs(row - 1, ch) : h0(z(b), ch);
+                const Complex back  = std::conj(g) * prev * a;
+                const Complex v     = each(gi, ut);
+                const float   along = (g.real() * v.real()) + (g.imag() * v.imag());
+                const Complex drate{back.real() - (along * std::norm(a) / in), -back.imag()};
+                const float   dclock = (drate.real() * rate.real()) + (drate.imag() * rate.imag());
+                const Complex di     = each(each(in * g, ut), slope(gi));
+                const Complex d_o    = each(each(y, hs(row, ch)), slope(go));
+                const float   dr     = x.c * dclock * gr * (1.0F - gr);
+                put(grad.u, w, row, ch, each(in * g, gi));
+                put(grad.i, w, row, ch, di);
+                put(grad.o, w, row, ch, d_o);
+                grad.r[(row * z(w)) + z(ch)] = dr;
+                sum_rate += clock * drate;
+                sum_i += di;
+                sum_o += d_o;
+                sum_r += static_cast<double>(dr);
+            }
+        }
+        grad.nu[ch] += static_cast<float>(sum_rate.real()) * rate.real();
+        grad.theta[ch] += static_cast<float>(sum_rate.imag());
+        grad.br[ch] += static_cast<float>(sum_r);
+        grad.bi[ch] += static_cast<float>(sum_i.real());
+        grad.bi[w + ch] += static_cast<float>(sum_i.imag());
+        grad.bo[ch] += static_cast<float>(sum_o.real());
+        grad.bo[w + ch] += static_cast<float>(sum_o.imag());
+    }
+}
+}  // namespace
+
+void gated_lru_fwd(const GatedLruArgs& x, float* h, float* last, float* out) {
+    if (x.theta != nullptr) {
+        gated_clru_fwd(x, h, last, out);
+        return;
+    }
     for (int b = 0; b < x.B; ++b) {
         for (int ch = 0; ch < x.d; ++ch) {
             const float k = x.c * std::exp(x.nu[ch]);
@@ -811,9 +917,13 @@ void gated_rglru_fwd(const GatedRglruArgs& x, float* h, float* last, float* out)
     }
 }
 
-void gated_rglru_bwd(
-    const GatedRglruArgs& x, const float* h, const float* dz, const GatedRglruGradArgs& grad
+void gated_lru_bwd(
+    const GatedLruArgs& x, const float* h, const float* dz, const GatedLruGradArgs& grad
 ) {
+    if (x.theta != nullptr) {
+        gated_clru_bwd(x, h, dz, grad);
+        return;
+    }
     // g = dL/dh_t = go dz + a_{t+1} g_{t+1}, then as in rglru_bwd with v = gi u
     for (int ch = 0; ch < x.d; ++ch) {
         const float k   = x.c * std::exp(x.nu[ch]);
@@ -903,6 +1013,73 @@ void lru_bwd(
             }
         }
         dnu[c] += static_cast<float>(dlam) * lam * std::log(lam);
+    }
+}
+
+void clru_fwd(
+    const float* x,
+    const float* nu,
+    const float* theta,
+    const float* h0,
+    float*       h,
+    float*       last,
+    int          B,
+    int          T,
+    int          w
+) {
+    const Pairs xs{x, w}, start{h0, w};
+    for (int ch = 0; ch < w; ++ch) {
+        const float   s   = -std::exp(nu[ch]);
+        const Complex lam = std::polar(std::exp(s), theta[ch]);
+        const float   in  = std::sqrt(-std::expm1(2.0F * s));
+        for (int b = 0; b < B; ++b) {
+            Complex state = start(z(b), ch);
+            for (int t = 0; t < T; ++t) {
+                const std::size_t row = (z(b) * z(T)) + z(t);
+                state                 = (lam * state) + (in * xs(row, ch));
+                put(h, w, row, ch, state);
+            }
+            put(last, w, z(b), ch, state);
+        }
+    }
+}
+
+void clru_bwd(
+    const float* x,
+    const float* nu,
+    const float* theta,
+    const float* h0,
+    const float* h,
+    const float* dh,
+    float*       dx,
+    float*       dnu,
+    float*       dtheta,
+    int          B,
+    int          T,
+    int          w
+) {
+    const Pairs xs{x, w}, start{h0, w}, hs{h, w}, dhs{dh, w};
+    for (int ch = 0; ch < w; ++ch) {
+        const float          s   = -std::exp(nu[ch]);
+        const Complex        lam = std::polar(std::exp(s), theta[ch]);
+        const float          in  = std::sqrt(std::max(-std::expm1(2.0F * s), 1e-12F));
+        std::complex<double> back;       // sum conj(g) h_{t-1}
+        double               along = 0;  // sum Re(conj(g) x)
+        for (int b = 0; b < B; ++b) {
+            Complex g;
+            for (int t = T - 1; t >= 0; --t) {
+                const std::size_t row = (z(b) * z(T)) + z(t);
+                const Complex     xt  = xs(row, ch);
+                g                     = dhs(row, ch) + (std::conj(lam) * g);
+                back += std::conj(g) * (t > 0 ? hs(row - 1, ch) : start(z(b), ch));
+                along += static_cast<double>((g.real() * xt.real()) + (g.imag() * xt.imag()));
+                put(dx, w, row, ch, in * g);
+            }
+        }
+        const std::complex<double> turned = back * std::complex<double>(lam);
+        const double ds = turned.real() - (along * static_cast<double>(std::norm(lam) / in));
+        dnu[ch] += static_cast<float>(ds) * s;
+        dtheta[ch] -= static_cast<float>(turned.imag());
     }
 }
 

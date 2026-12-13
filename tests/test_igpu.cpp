@@ -298,7 +298,7 @@ void ops_match() {
     );
     for (const std::int64_t d : {32, 21}) {  // 21: rows that are not aligned, a partial last thread
         const Shape       x{3, 9, d};
-        const std::string name = "gated_rglru fwd + bwd, width " + std::to_string(d);
+        const std::string name = "gated_lru fwd + bwd, width " + std::to_string(d);
         same(
             name.c_str(),
             {rnd(x, 191),
@@ -313,14 +313,59 @@ void ops_match() {
              rnd(x, 200)},
             {x, {3, d}, x, {d}, {d}, {d}, {d}},
             [](auto& in, auto& out) {
-                const o::GatedRglru a{
-                    in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], 8.0F
+                const o::GatedLru a{
+                    in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], {}, in[8], 8.0F
                 };
-                o::gated_rglru_fwd(a, out[0], out[1], out[2]);
-                o::GatedRglruGrads grad{
-                    in[0], in[1], in[2], in[3], out[3], out[4], out[5], out[6]
+                o::gated_lru_fwd(a, out[0], out[1], out[2]);
+                o::GatedLruGrads grad{
+                    in[0], in[1], in[2], in[3], out[3], out[4], out[5], out[6], {}
                 };  // in place, as RecurrentBlock does
-                o::gated_rglru_bwd(a, out[0], in[9], grad);
+                o::gated_lru_bwd(a, out[0], in[9], grad);
+                return 0.0;
+            }
+        );
+    }
+    for (const std::int64_t w : {32, 21}) {
+        const Shape       x{3, 9, 2 * w}, r{3, 9, w};
+        const std::string name = "gated_lru (complex), width " + std::to_string(w);
+        same(
+            name.c_str(),
+            {rnd(x, 211),
+             rnd(x, 212),
+             rnd(r, 213),
+             rnd(x, 214),
+             rnd({2 * w}, 215),
+             rnd({w}, 216),
+             rnd({2 * w}, 217),
+             rnd({w}, 218, -6, -1),
+             rnd({w}, 219, 0, 0.4F),
+             rnd({3, 2 * w}, 220),
+             rnd(x, 221)},
+            {x, {3, 2 * w}, x, {2 * w}, {w}, {2 * w}, {w}, {w}},
+            [](auto& in, auto& out) {
+                const o::GatedLru a{
+                    in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], in[8], in[9], 8.0F
+                };
+                o::gated_lru_fwd(a, out[0], out[1], out[2]);
+                o::GatedLruGrads grad{
+                    in[0], in[1], in[2], in[3], out[3], out[4], out[5], out[6], out[7]
+                };
+                o::gated_lru_bwd(a, out[0], in[10], grad);
+                return 0.0;
+            }
+        );
+        const std::string plain = "clru fwd + bwd, width " + std::to_string(w);
+        same(
+            plain.c_str(),
+            {rnd(x, 222),
+             rnd({w}, 223, -6, -1),
+             rnd({w}, 224, 0, 3),
+             rnd({3, 2 * w}, 225),
+             rnd(x, 226)},
+            {x, {3, 2 * w}, x, {w}, {w}},
+            [](auto& in, auto& out) {
+                o::clru_fwd(in[0], in[1], in[2], in[3], out[0], out[1]);
+                o::clru_bwd(in[0], in[1], in[2], in[3], out[0], in[4], out[2], out[3], out[4]);
                 return 0.0;
             }
         );

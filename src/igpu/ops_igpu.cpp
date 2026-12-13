@@ -948,12 +948,81 @@ void rglru_bwd(
     done();
 }
 
-void gated_rglru_fwd(
-    const ops::GatedRglru& x, Tensor& h, Tensor& last, Tensor& z, int B, int T, int d
+namespace {
+
+// The recurrences below run one SIMD16 thread per (batch, 16 channels).
+std::size_t channel_threads(int B, int channels) {
+    return g(std::int64_t{B} * ((channels + 15) / 16) * 16);
+}
+
+// out += the sum over the batch of part [B, n]; returns where the next part starts.
+std::uint32_t add_batches(std::uint32_t part, const Tensor& out, int B) {
+    const int n = n32(out.numel());
+    rt().run("col_part_sum", g(n), kLocal, part, f(out), B, n);
+    return part + static_cast<std::uint32_t>(std::int64_t{B} * n);
+}
+
+}  // namespace
+
+void clru_fwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    Tensor&       h,
+    Tensor&       last,
+    int           B,
+    int           T,
+    int           w
 ) {
     rt().run(
-        "gated_rglru_fwd",
-        g(std::int64_t{B} * ((d + 15) / 16) * 16),
+        "clru_fwd", channel_threads(B, w), 16, f(x), f(nu), f(theta), f(h0), f(h), f(last), B, T, w
+    );
+    done();
+}
+
+void clru_bwd(
+    const Tensor& x,
+    const Tensor& nu,
+    const Tensor& theta,
+    const Tensor& h0,
+    const Tensor& h,
+    const Tensor& dh,
+    Tensor&       dx,
+    Tensor&       dnu,
+    Tensor&       dtheta,
+    int           B,
+    int           T,
+    int           w
+) {
+    const Tensor part = temp(std::int64_t{2} * B * w);
+    rt().run(
+        "clru_bwd",
+        channel_threads(B, w),
+        16,
+        f(x),
+        f(nu),
+        f(theta),
+        f(h0),
+        f(h),
+        f(dh),
+        f(dx),
+        f(part),
+        B,
+        T,
+        w
+    );
+    add_batches(add_batches(f(part), dnu, B), dtheta, B);
+    done();
+}
+
+void gated_lru_fwd(
+    const ops::GatedLru& x, Tensor& h, Tensor& last, Tensor& z, int B, int T, int d
+) {
+    const bool cplx = x.theta.defined();
+    rt().run(
+        cplx ? "gated_clru_fwd" : "gated_lru_fwd",
+        channel_threads(B, d),
         16,
         f(x.u),
         f(x.i),
@@ -963,6 +1032,7 @@ void gated_rglru_fwd(
         f(x.br),
         f(x.bo),
         f(x.nu),
+        cplx ? f(x.theta) : 0U,
         f(x.h0),
         f(h),
         f(last),
@@ -975,19 +1045,20 @@ void gated_rglru_fwd(
     done();
 }
 
-void gated_rglru_bwd(
-    const ops::GatedRglru& x,
-    const Tensor&          h,
-    const Tensor&          dz,
-    ops::GatedRglruGrads&  grad,
-    int                    B,
-    int                    T,
-    int                    d
+void gated_lru_bwd(
+    const ops::GatedLru& x,
+    const Tensor&        h,
+    const Tensor&        dz,
+    ops::GatedLruGrads&  grad,
+    int                  B,
+    int                  T,
+    int                  d
 ) {
-    const Tensor part = temp(std::int64_t{4} * B * d);
+    const bool   cplx = x.theta.defined();
+    const Tensor part = temp(std::int64_t{cplx ? 7 : 4} * B * d);
     rt().run(
-        "gated_rglru_bwd",
-        g(std::int64_t{B} * ((d + 15) / 16) * 16),
+        cplx ? "gated_clru_bwd" : "gated_lru_bwd",
+        channel_threads(B, d),
         16,
         f(x.u),
         f(x.i),
@@ -997,6 +1068,7 @@ void gated_rglru_bwd(
         f(x.br),
         f(x.bo),
         f(x.nu),
+        cplx ? f(x.theta) : 0U,
         f(x.h0),
         f(h),
         f(dz),
@@ -1010,11 +1082,13 @@ void gated_rglru_bwd(
         d,
         x.c
     );
-    std::uint32_t from = f(part);
-    for (const Tensor* out : {&grad.nu, &grad.bi, &grad.br, &grad.bo}) {
-        rt().run("col_part_sum", g(d), kLocal, from, f(*out), B, d);
-        from += static_cast<std::uint32_t>(std::int64_t{B} * d);
+    std::uint32_t from = add_batches(f(part), grad.nu, B);
+    if (cplx) {
+        from = add_batches(from, grad.theta, B);
     }
+    from = add_batches(from, grad.br, B);
+    from = add_batches(from, grad.bi, B);
+    add_batches(from, grad.bo, B);
     done();
 }
 

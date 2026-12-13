@@ -13,6 +13,8 @@ struct RecurrentBlockOptions {
     int   width     = 0;            // recurrence channels (complex channels if complex), 0 = d
     int   ff        = 0;            // SwiGLU hidden width, 0 = 8 d / 3 rounded up to 32
     bool  complex   = true;         // complex state (decay + rotation) or real (decay only)
+    bool  gated     = true;         // false: plain LRU, the same lambda at every token
+    bool  ffn       = true;         // false: the recurrence only, without the feed-forward branch
     float c         = 8.0F;         // gate sharpness: a_t = lambda^(c r_t)
     float r_min     = 0.9F;         // initial |lambda|^c spread log-uniformly in timescale over
     float r_max     = 0.999F;       // [r_min, r_max] (the decay with the recurrence gate open)
@@ -45,6 +47,7 @@ struct RecurrentBlockOptions {
 // Complex: in, i, o, h have 2 w entries per token (w real parts, then w imaginary parts),
 //   a_t = exp(c r_t (-exp(nu) + i theta)),  h_t = a_t h_{t-1} + sqrt(1 - |a_t|^2) (i_t u_t).
 // Real: the RG-LRU of Griffin with w channels (a_t = exp(-c r_t exp(nu))).
+// gated = false: the LRU of Orvieto et al., i = o = 1 and a_t = lambda = exp(-exp(nu) + i theta).
 // The state is fp32 and unbounded only through the input: |h| stays O(|i u|) by the
 // sqrt(1 - |a|^2) normalization.
 class RecurrentBlock final : public Layer {
@@ -62,15 +65,15 @@ private:
     int                   w_, ws_;  // channels, state entries per token (2 w complex, w real)
     RecurrentBlockOptions o_;
     RMSNorm *             norm1_ = nullptr, *norm2_ = nullptr;  // null in the sphere variant
-    Dense *               in_, *gate_i_, *gate_r_, *gate_o_;
-    Layer*                out_;  // Dense, or SinCosDense when sincos_out
-    Layer*                ffn_;  // SwiGLU, SphereSwiGLU, or Sequential(SinCosDense x 2)
-    Parameter*            nu_      = nullptr;                       // [w]
-    Parameter*            theta_   = nullptr;                       // [w], complex only
+    Dense*                in_;
+    Dense *               gate_i_ = nullptr, *gate_r_ = nullptr, *gate_o_ = nullptr;
+    Layer*                out_;              // Dense, or SinCosDense when sincos_out
+    Layer*                ffn_   = nullptr;  // SwiGLU, SphereSwiGLU, or Sequential(SinCosDense x 2)
+    Parameter*            nu_    = nullptr;  // [w]
+    Parameter*            theta_ = nullptr;  // [w], complex only
     StreamUpdate *        update1_ = nullptr, *update2_ = nullptr;  // bounded stream only
     Tensor                state_;
-    ops::GatedRglru       real_;                         // real state: what the forward read
-    Tensor                u_, i_, r_, o_gate_, v_, h0_;  // complex state
+    ops::GatedLru         lru_;  // what the recurrence read
     Tensor                hs_, mn_, minv_;
     Shape                 x_shape_;
 };

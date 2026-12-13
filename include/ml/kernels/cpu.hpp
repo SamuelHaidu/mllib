@@ -224,21 +224,23 @@ void rglru_bwd(
     float        c
 );
 
-// The RG-LRU with its gates (see ops.hpp): one pass forward, one backward.
-struct GatedRglruArgs {
-    const float *u, *i, *r, *o;      // [B, T, d]
-    const float *bi, *br, *bo, *nu;  // [d]
-    const float* h0;                 // [B, d]
+// The gated LRU (see ops.hpp): one pass forward, one backward. W = d for a real state, 2 d with
+// theta.
+struct GatedLruArgs {
+    const float *u, *i, *r, *o;  // [B, T, W], r [B, T, d]
+    const float *bi, *br, *bo;   // [W], br [d]
+    const float *nu, *theta;     // [d], theta null for a real state
+    const float* h0;             // [B, W]
     int          B, T, d;
     float        c;
 };
-struct GatedRglruGradArgs {
-    float *u, *i, *r, *o;      // written; may alias dz or the inputs of the same name
-    float *bi, *br, *bo, *nu;  // added to
+struct GatedLruGradArgs {
+    float *u, *i, *r, *o;              // written; may alias dz or the inputs of the same name
+    float *bi, *br, *bo, *nu, *theta;  // added to
 };
-void gated_rglru_fwd(const GatedRglruArgs& x, float* h, float* last, float* z);
-void gated_rglru_bwd(
-    const GatedRglruArgs& x, const float* h, const float* dz, const GatedRglruGradArgs& grad
+void gated_lru_fwd(const GatedLruArgs& x, float* h, float* last, float* z);
+void gated_lru_bwd(
+    const GatedLruArgs& x, const float* h, const float* dz, const GatedLruGradArgs& grad
 );
 
 // Real diagonal LRU over [B, T, d], one decay per channel: lambda = exp(-exp(nu)),
@@ -258,6 +260,33 @@ void lru_bwd(
     int          B,
     int          T,
     int          d
+);
+
+// Complex diagonal LRU over [B, T, 2w], lambda = exp(-exp(nu) + i theta) per channel.
+void clru_fwd(
+    const float* x,
+    const float* nu,
+    const float* theta,
+    const float* h0,
+    float*       h,
+    float*       last,
+    int          B,
+    int          T,
+    int          w
+);
+void clru_bwd(
+    const float* x,
+    const float* nu,
+    const float* theta,
+    const float* h0,
+    const float* h,
+    const float* dh,
+    float*       dx,
+    float*       dnu,
+    float*       dtheta,
+    int          B,
+    int          T,
+    int          w
 );
 
 // Rows of a table: y[i] = w[ids[i]]; backward dw[ids[i]] += dy[i].
