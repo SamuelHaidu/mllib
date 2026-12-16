@@ -1,0 +1,2732 @@
+{
+  "baseline": {
+    "time": "2026-12-15 23:28",
+    "label": "after-attn_dh16",
+    "source": "7c172e6c73",
+    "tests_ok": true,
+    "step_ms": 120.8,
+    "gpu_exec_ms": 2121.23,
+    "launch_ms": 597.16,
+    "kernels": {
+      "gemm_tn+=": {
+        "calls": 400,
+        "gpu_ms": 431.57,
+        "launch_ms": 60.26
+      },
+      "gemm_nt": {
+        "calls": 281,
+        "gpu_ms": 317.35,
+        "launch_ms": 41.71
+      },
+      "gemm": {
+        "calls": 419,
+        "gpu_ms": 370.91,
+        "launch_ms": 55.2
+      },
+      "attention_bwd": {
+        "calls": 40,
+        "gpu_ms": 176.85,
+        "launch_ms": 111.07
+      },
+      "attention_fwd": {
+        "calls": 42,
+        "gpu_ms": 102.01,
+        "launch_ms": 73.45
+      },
+      "axpy": {
+        "calls": 412,
+        "gpu_ms": 80.25,
+        "launch_ms": 34.97
+      },
+      "embedding_bwd": {
+        "calls": 240,
+        "gpu_ms": 65.63,
+        "launch_ms": 42.45
+      },
+      "rmsnorm_bwd": {
+        "calls": 60,
+        "gpu_ms": 29.29,
+        "launch_ms": 9.71
+      },
+      "embedding_fwd": {
+        "calls": 252,
+        "gpu_ms": 43.96,
+        "launch_ms": 30.73
+      },
+      "swiglu_bwd": {
+        "calls": 20,
+        "gpu_ms": 31.39,
+        "launch_ms": 1.41
+      },
+      "swiglu_fwd": {
+        "calls": 21,
+        "gpu_ms": 19.8,
+        "launch_ms": 2.91
+      },
+      "rmsnorm_fwd": {
+        "calls": 63,
+        "gpu_ms": 10.32,
+        "launch_ms": 4.91
+      },
+      "rope_bwd": {
+        "calls": 40,
+        "gpu_ms": 10.75,
+        "launch_ms": 2.37
+      },
+      "rope_fwd": {
+        "calls": 42,
+        "gpu_ms": 10.49,
+        "launch_ms": 2.53
+      },
+      "copy": {
+        "calls": 103,
+        "gpu_ms": 18.24,
+        "launch_ms": 13.08
+      },
+      "softmax_xent": {
+        "calls": 42,
+        "gpu_ms": 11.24,
+        "launch_ms": 9.75
+      },
+      "sequence_accuracy": {
+        "calls": 84,
+        "gpu_ms": 11.96,
+        "launch_ms": 10.73
+      },
+      "token_accuracy": {
+        "calls": 42,
+        "gpu_ms": 6.86,
+        "launch_ms": 3.63
+      },
+      "adam_multi": {
+        "calls": 40,
+        "gpu_ms": 3.5,
+        "launch_ms": 2.46
+      },
+      "sum_squares_acc": {
+        "calls": 40,
+        "gpu_ms": 3.39,
+        "launch_ms": 3.71
+      },
+      "fill": {
+        "calls": 40,
+        "gpu_ms": 0.12,
+        "launch_ms": 1.8
+      },
+      "sincos_bwd": {
+        "calls": 120,
+        "gpu_ms": 95.93,
+        "launch_ms": 13.57
+      },
+      "gemm_nt+=": {
+        "calls": 120,
+        "gpu_ms": 91.78,
+        "launch_ms": 12.04
+      },
+      "sincos_fwd": {
+        "calls": 126,
+        "gpu_ms": 62.21,
+        "launch_ms": 8.23
+      },
+      "stream_update_bwd": {
+        "calls": 40,
+        "gpu_ms": 54.01,
+        "launch_ms": 8.12
+      },
+      "temperature_bwd": {
+        "calls": 120,
+        "gpu_ms": 10.86,
+        "launch_ms": 5.94
+      },
+      "normalize_rows_bwd": {
+        "calls": 40,
+        "gpu_ms": 10.97,
+        "launch_ms": 4.64
+      },
+      "stream_update_fwd": {
+        "calls": 42,
+        "gpu_ms": 10.68,
+        "launch_ms": 4.74
+      },
+      "temperature_fwd": {
+        "calls": 126,
+        "gpu_ms": 2.3,
+        "launch_ms": 9.67
+      },
+      "normalize_rows_fwd": {
+        "calls": 42,
+        "gpu_ms": 7.11,
+        "launch_ms": 3.6
+      },
+      "sphere_adam": {
+        "calls": 20,
+        "gpu_ms": 7.64,
+        "launch_ms": 2.64
+      },
+      "scale_by": {
+        "calls": 41,
+        "gpu_ms": 5.87,
+        "launch_ms": 3.18
+      },
+      "dot_acc": {
+        "calls": 20,
+        "gpu_ms": 5.99,
+        "launch_ms": 1.97
+      }
+    },
+    "models": {
+      "llama": {
+        "step_ms": 46.1,
+        "gpu_exec_ms": 812.99,
+        "val_loss": 2.5093
+      },
+      "ngpt": {
+        "step_ms": 74.7,
+        "gpu_exec_ms": 1308.24,
+        "val_loss": 2.5838
+      }
+    },
+    "file": "snapshots/20261215-232958-after-attn_dh16.json"
+  },
+  "nodes": {
+    "root": {
+      "parent": null,
+      "title": "iGPU training step (row_arith: Llama + nGPT)",
+      "idea": "",
+      "est_ms": 0,
+      "effort": 0,
+      "status": "kept",
+      "created": "2026-12-15 22:44",
+      "results": [],
+      "notes": [
+        "Noise (same code, 2 runs): step 191.4 / 195.1 ms (sum of both models), gpu exec 3529 / 3582 ms per profiled epoch. val_loss is deterministic (llama 2.5093, ngpt 2.5838 both runs). Guard: step < -3 ms or gpu < -60 ms."
+      ]
+    },
+    "embed": {
+      "parent": "root",
+      "title": "embedding_bwd: 975 ms at 8% of roofline, the top kernel of both models",
+      "idea": "one SIMD16 thread per (id, 64 columns) sums every row of its id serially; every table costs the same 4.25 ms/call whatever its size, so one huge id dominates (padding id / coordinate 0 of 96-token rows)",
+      "est_ms": 900.0,
+      "effort": 1,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [],
+      "notes": []
+    },
+    "embed_split": {
+      "parent": "embed",
+      "title": "embedding_bwd: split ids with many rows into chunks of <= 64 rows, partials then a fixed-order reduce",
+      "idea": "host already counting-sorts; chunks of one id write partial rows, a second kernel adds them into dw (one-chunk ids add directly). Not embed_chunks of the ngpt_arith tree: that split every id at 1344 rows; here the skew at 13824 rows is the problem",
+      "est_ms": 900.0,
+      "effort": 1,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 22:50",
+          "verdict": "kept",
+          "notes": "ids with more than 64 rows split into chunks of 64 (partial rows), embed_bwd_sum adds them in order; one-chunk ids add into dw directly as before",
+          "before_step": 194.7,
+          "after_step": 145.0,
+          "delta": {
+            "step_ms": -49.7,
+            "gpu_exec_ms": -942.55,
+            "kernels": {
+              "normalize_rows_fwd": 1.44,
+              "gemm_nt+=": 1.44,
+              "sphere_adam": -1.75,
+              "embedding_fwd": -2.06,
+              "axpy": -4.25,
+              "sequence_accuracy": -1.36,
+              "sincos_bwd": 1.93,
+              "gemm_nt": 3.45,
+              "copy": -1.21,
+              "gemm": 3.32,
+              "attention_bwd": 2.08,
+              "gemm_tn+=": 11.31,
+              "normalize_rows_bwd": -1.13,
+              "embedding_bwd": -957.13
+            }
+          },
+          "snapshot": "snapshots/20261215-225209-after-embed_split.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 22:48",
+        "label": "before-embed_split",
+        "source": "083844e0a4",
+        "tests_ok": true,
+        "step_ms": 194.7,
+        "gpu_exec_ms": 3594.74,
+        "launch_ms": 590.4,
+        "kernels": {
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 1016.37,
+            "launch_ms": 43.83
+          },
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 558.89,
+            "launch_ms": 56.4
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 261.27,
+            "launch_ms": 118.68
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 279.69,
+            "launch_ms": 51.46
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 324.96,
+            "launch_ms": 46.77
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 168.86,
+            "launch_ms": 81.16
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 171.55,
+            "launch_ms": 7.49
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 81.52,
+            "launch_ms": 31.58
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.54,
+            "launch_ms": 8.61
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 42.18,
+            "launch_ms": 30.63
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.43,
+            "launch_ms": 1.42
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.96,
+            "launch_ms": 1.53
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.14,
+            "launch_ms": 6.67
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.43,
+            "launch_ms": 3.33
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.97,
+            "launch_ms": 2.48
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 19.18,
+            "launch_ms": 10.39
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 10.5,
+            "launch_ms": 6.17
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.99,
+            "launch_ms": 2.61
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.5,
+            "launch_ms": 5.18
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.1,
+            "launch_ms": 3.49
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.16,
+            "launch_ms": 2.77
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 148.26,
+            "launch_ms": 14.68
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 126.66,
+            "launch_ms": 7.9
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 71.86,
+            "launch_ms": 8.87
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 59.65,
+            "launch_ms": 4.24
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 50.46,
+            "launch_ms": 4.34
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 38.14,
+            "launch_ms": 2.42
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 8.78,
+            "launch_ms": 5.82
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 9.94,
+            "launch_ms": 2.81
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 1.79,
+            "launch_ms": 9.68
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 8.31,
+            "launch_ms": 2.62
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 6.04,
+            "launch_ms": 1.69
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 4.67,
+            "launch_ms": 2.73
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 79.3,
+            "gpu_exec_ms": 1443.84,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 115.4,
+            "gpu_exec_ms": 2150.9,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-224956-before-embed_split.json"
+      }
+    },
+    "narrow": {
+      "parent": "root",
+      "title": "Products with few columns (SinCos temperature weights w_t [d, 8] of q, k, v)",
+      "idea": "n < 32 or k < 16 leaves the assembly path: gemmt_small (weight grad), gemm_generic (forward x w_t, dx += dt w_t^T as gemm_nt+= 72 ms)",
+      "est_ms": 300.0,
+      "effort": 2,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [],
+      "notes": [
+        "The three children are separate kernels, not alternatives: start each directly (keeping one marks this goal kept)."
+      ]
+    },
+    "narrow_wgrad": {
+      "parent": "narrow",
+      "title": "gemmt_small for many rows: row chunks into partials, then a reduce",
+      "idea": "one 256-lane work-group per output reduces all 13824 rows; read x and dt column-strided per output: (k*n) work-groups each re-read the whole columns",
+      "est_ms": 180.0,
+      "effort": 1,
+      "status": "rejected",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 22:54",
+          "verdict": "rejected",
+          "notes": "gemmt with n < 32 and m >= 4096: blocks of 64 rows write partials of all k*n outputs (gemmt_rows), gemmt_rows_sum adds them in block order | auto-rejected: within noise (step +15.3 ms, gpu +35.5 ms); revert the code or finish again with --force",
+          "before_step": 135.5,
+          "after_step": 150.8,
+          "delta": {
+            "step_ms": 15.3,
+            "gpu_exec_ms": 35.45,
+            "kernels": {
+              "gemm_nt": 5.49,
+              "axpy": 2.09,
+              "gemm": 3.68,
+              "gemm_tn+=": 13.79,
+              "attention_bwd": 2.31,
+              "sequence_accuracy": 1.69,
+              "copy": -1.08,
+              "sincos_fwd": 3.97,
+              "attention_fwd": 1.18
+            }
+          },
+          "snapshot": "snapshots/20261215-225554-after-narrow_wgrad.json"
+        }
+      ],
+      "notes": [
+        "Measurement invalid: start ran after the edit, so 'before' already had the change. Against the last kept snapshot gemm_tn+= went 570 -> 443 ms while other GEMMs rose (noise / clocks). Re-measured as narrow_wgrad_b."
+      ],
+      "before": {
+        "time": "2026-12-15 22:53",
+        "label": "before-narrow_wgrad",
+        "source": "108c6e0ae0",
+        "tests_ok": true,
+        "step_ms": 135.5,
+        "gpu_exec_ms": 2687.24,
+        "launch_ms": 572.78,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 428.81,
+            "launch_ms": 63.06
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 267.3,
+            "launch_ms": 110.26
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 311.21,
+            "launch_ms": 37.84
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 362.53,
+            "launch_ms": 45.52
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 174.51,
+            "launch_ms": 78.92
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 185.21,
+            "launch_ms": 7.35
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 77.96,
+            "launch_ms": 35.18
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 64.13,
+            "launch_ms": 35.38
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.39,
+            "launch_ms": 7.78
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.19,
+            "launch_ms": 2.92
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 43.16,
+            "launch_ms": 28.11
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.79,
+            "launch_ms": 1.46
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.11,
+            "launch_ms": 5.35
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.4,
+            "launch_ms": 3.24
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.89,
+            "launch_ms": 2.56
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 19.72,
+            "launch_ms": 9.05
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 11.02,
+            "launch_ms": 7.25
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.49,
+            "launch_ms": 3.35
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.67,
+            "launch_ms": 2.9
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.36,
+            "launch_ms": 4.65
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 4.28
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 169.97,
+            "launch_ms": 20.73
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 148.44,
+            "launch_ms": 7.74
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 86.51,
+            "launch_ms": 9.84
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 68.38,
+            "launch_ms": 3.18
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 53.24,
+            "launch_ms": 4.87
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 45.75,
+            "launch_ms": 3.46
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 10.33,
+            "launch_ms": 6.7
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.44,
+            "launch_ms": 2.65
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.1,
+            "launch_ms": 9.93
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.42,
+            "launch_ms": 2.63
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 8.14,
+            "launch_ms": 1.73
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.59,
+            "launch_ms": 2.92
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 54.2,
+            "gpu_exec_ms": 974.41,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 81.3,
+            "gpu_exec_ms": 1712.83,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-225431-before-narrow_wgrad.json"
+      }
+    },
+    "narrow_dx": {
+      "parent": "narrow",
+      "title": "dx += dt w_t^T with k = groups: one kernel, each lane one (row, column) with the groups unrolled",
+      "idea": "gemm_nt+= 72 ms at 30 GFLOP/s goes to gemm_generic",
+      "est_ms": 60.0,
+      "effort": 1,
+      "status": "rejected",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 23:01",
+          "verdict": "rejected",
+          "notes": "gemm_nt with k < 16 (dx += dt w_t^T): gemm_nt_short, one work-item per output, same summation order as gemm_generic | auto-rejected: within noise (step +5.0 ms, gpu +253.1 ms); revert the code or finish again with --force",
+          "before_step": 151.9,
+          "after_step": 156.9,
+          "delta": {
+            "step_ms": 5.0,
+            "gpu_exec_ms": 253.05,
+            "kernels": {
+              "normalize_rows_bwd": 8.61,
+              "gemm_nt": 10.73,
+              "axpy": 2.79,
+              "gemm_tn+=": 18.28,
+              "copy": 1.56,
+              "sincos_bwd": 10.15,
+              "normalize_rows_fwd": 8.0,
+              "stream_update_bwd": 5.82,
+              "softmax_xent": 1.65,
+              "gemm": 22.98,
+              "attention_bwd": 2.18,
+              "embedding_fwd": 1.05,
+              "sincos_fwd": 16.87,
+              "gemm_nt+=": 126.54,
+              "embedding_bwd": 3.5,
+              "sequence_accuracy": 8.05
+            }
+          },
+          "snapshot": "snapshots/20261215-230230-after-narrow_dx.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 22:59",
+        "label": "before-narrow_dx",
+        "source": "108c6e0ae0",
+        "tests_ok": true,
+        "step_ms": 151.9,
+        "gpu_exec_ms": 2705.49,
+        "launch_ms": 598.18,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 431.23,
+            "launch_ms": 69.84
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 269.89,
+            "launch_ms": 112.44
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 309.17,
+            "launch_ms": 38.84
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 368.3,
+            "launch_ms": 49.76
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 176.49,
+            "launch_ms": 75.41
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 186.34,
+            "launch_ms": 5.48
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 79.96,
+            "launch_ms": 30.6
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 64.48,
+            "launch_ms": 36.94
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.08,
+            "launch_ms": 9.44
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.39,
+            "launch_ms": 2.15
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 43.76,
+            "launch_ms": 28.43
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 20.06,
+            "launch_ms": 3.91
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.21,
+            "launch_ms": 4.6
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.96,
+            "launch_ms": 2.47
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.4,
+            "launch_ms": 2.56
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 10.71,
+            "launch_ms": 9.99
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 19.71,
+            "launch_ms": 9.56
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.51,
+            "launch_ms": 2.45
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.73,
+            "launch_ms": 3.66
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.39,
+            "launch_ms": 3.54
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 1.78
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 171.12,
+            "launch_ms": 29.24
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 150.49,
+            "launch_ms": 9.78
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 88.76,
+            "launch_ms": 12.67
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 68.51,
+            "launch_ms": 2.36
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 50.58,
+            "launch_ms": 6.92
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 45.8,
+            "launch_ms": 2.77
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 10.78,
+            "launch_ms": 9.25
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.73,
+            "launch_ms": 3.28
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.28,
+            "launch_ms": 10.66
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.65,
+            "launch_ms": 2.58
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.56,
+            "launch_ms": 3.0
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 7.36,
+            "launch_ms": 1.83
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 54.4,
+            "gpu_exec_ms": 966.68,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 97.5,
+            "gpu_exec_ms": 1738.81,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-230035-before-narrow_dx.json"
+      }
+    },
+    "narrow_fwd": {
+      "parent": "narrow",
+      "title": "x w_t with n = groups < 32: a row-per-subgroup kernel",
+      "idea": "forward of the temperature through gemm_generic",
+      "est_ms": 40.0,
+      "effort": 1,
+      "status": "rejected",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 23:21",
+          "verdict": "rejected",
+          "notes": "gemm_narrow (16-lane subgroup per row, 16 private sums, subgroup reductions): x w_t [13824,128]x[128,8] took 2463 us vs 352 us with gemm_generic (shape microbenchmark). Private array with a dynamic n guard and per-lane gathered B reads; reverted"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 23:19",
+        "label": "before-narrow_fwd",
+        "source": "977b83497c",
+        "tests_ok": true,
+        "step_ms": 117.9,
+        "gpu_exec_ms": 2104.52,
+        "launch_ms": 524.55,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 400.18,
+            "launch_ms": 51.55
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 262.94,
+            "launch_ms": 98.93
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 287.76,
+            "launch_ms": 33.35
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 325.46,
+            "launch_ms": 36.54
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 167.42,
+            "launch_ms": 69.54
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 74.41,
+            "launch_ms": 31.76
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 58.83,
+            "launch_ms": 40.04
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.47,
+            "launch_ms": 14.05
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 39.67,
+            "launch_ms": 26.21
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.29,
+            "launch_ms": 1.36
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.78,
+            "launch_ms": 1.4
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.1,
+            "launch_ms": 5.07
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.96,
+            "launch_ms": 2.43
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.39,
+            "launch_ms": 2.48
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 10.79,
+            "launch_ms": 10.23
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 17.2,
+            "launch_ms": 10.19
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 10.87,
+            "launch_ms": 6.26
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.44,
+            "launch_ms": 2.18
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.17,
+            "launch_ms": 3.74
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.13,
+            "launch_ms": 3.45
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 1.91
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 93.36,
+            "launch_ms": 15.58
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 74.25,
+            "launch_ms": 9.52
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 51.0,
+            "launch_ms": 8.7
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 51.56,
+            "launch_ms": 6.74
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 8.97,
+            "launch_ms": 7.08
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 9.94,
+            "launch_ms": 2.91
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 9.7,
+            "launch_ms": 2.63
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 6.21,
+            "launch_ms": 3.22
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 6.45,
+            "launch_ms": 2.83
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 1.82,
+            "launch_ms": 6.98
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 6.47,
+            "launch_ms": 2.32
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 5.43,
+            "launch_ms": 3.35
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 50.5,
+            "gpu_exec_ms": 893.7,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 67.4,
+            "gpu_exec_ms": 1210.82,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-232034-before-narrow_fwd.json"
+      }
+    },
+    "seqacc": {
+      "parent": "root",
+      "title": "sequence_accuracy: 166 ms at 2.7% of roofline (two metrics per step)",
+      "idea": "find the kernel's layout; likely one work-item per sequence looping over T x vocab",
+      "est_ms": 150.0,
+      "effort": 1,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 23:07",
+          "verdict": "kept",
+          "notes": "sequence_accuracy = token_acc over all B*T rows in parallel, then seq_acc reduces each sequence's (hit, valid) pairs; same tie rule (first maximum)",
+          "before_step": 150.8,
+          "after_step": 144.2,
+          "delta": {
+            "step_ms": -6.6,
+            "gpu_exec_ms": -146.51,
+            "kernels": {
+              "gemm": 9.97,
+              "dot_acc": -2.02,
+              "gemm_tn+=": 2.66,
+              "sincos_bwd": 1.4,
+              "normalize_rows_bwd": 2.09,
+              "stream_update_bwd": -2.18,
+              "attention_bwd": 1.24,
+              "sequence_accuracy": -171.41,
+              "embedding_bwd": 1.39,
+              "gemm_nt+=": 2.42,
+              "gemm_nt": 4.78
+            }
+          },
+          "snapshot": "snapshots/20261215-230916-after-seqacc.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 23:06",
+        "label": "before-seqacc",
+        "source": "108c6e0ae0",
+        "tests_ok": true,
+        "step_ms": 150.8,
+        "gpu_exec_ms": 2692.76,
+        "launch_ms": 623.5,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 426.38,
+            "launch_ms": 66.96
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 270.03,
+            "launch_ms": 127.59
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 307.91,
+            "launch_ms": 44.03
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 361.6,
+            "launch_ms": 49.57
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 175.48,
+            "launch_ms": 74.13
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 183.66,
+            "launch_ms": 3.78
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 80.14,
+            "launch_ms": 34.89
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 64.77,
+            "launch_ms": 53.44
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.14,
+            "launch_ms": 8.05
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 43.92,
+            "launch_ms": 32.19
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.4,
+            "launch_ms": 1.56
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.92,
+            "launch_ms": 1.62
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.87,
+            "launch_ms": 4.2
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.15,
+            "launch_ms": 4.67
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.36,
+            "launch_ms": 4.05
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 10.69,
+            "launch_ms": 9.49
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 19.41,
+            "launch_ms": 9.41
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.48,
+            "launch_ms": 2.63
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.8,
+            "launch_ms": 3.28
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.42,
+            "launch_ms": 5.42
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 3.43
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 172.01,
+            "launch_ms": 17.58
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 151.88,
+            "launch_ms": 9.56
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 87.36,
+            "launch_ms": 11.34
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 67.95,
+            "launch_ms": 2.71
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 53.64,
+            "launch_ms": 5.66
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 45.87,
+            "launch_ms": 3.68
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 11.01,
+            "launch_ms": 7.44
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.51,
+            "launch_ms": 3.05
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.31,
+            "launch_ms": 10.37
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.51,
+            "launch_ms": 3.02
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 7.9,
+            "launch_ms": 1.82
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.17,
+            "launch_ms": 2.88
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 54.1,
+            "gpu_exec_ms": 968.92,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 96.7,
+            "gpu_exec_ms": 1723.84,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-230737-before-seqacc.json"
+      }
+    },
+    "sincos_small": {
+      "parent": "root",
+      "title": "sincos fwd/bwd with few pairs per group (8 for q, k, v at dh 16): several groups per 32-lane work-group",
+      "idea": "32 lanes stride over P = 8 pairs: 3/4 of the lanes idle; 274 ms",
+      "est_ms": 110.0,
+      "effort": 2,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 23:15",
+          "verdict": "kept",
+          "notes": "P a power of two in 2..16 (q, k, v: 8 pairs): sincos_*_small, one lane per pair, segment reductions with xor shuffles inside a 16-lane subgroup (same additions as wg_sum32 without the zeros)",
+          "before_step": 135.8,
+          "after_step": 131.0,
+          "delta": {
+            "step_ms": -4.8,
+            "gpu_exec_ms": -200.01,
+            "kernels": {
+              "embedding_bwd": -2.56,
+              "gemm_nt+=": -1.37,
+              "attention_fwd": -2.92,
+              "embedding_fwd": -1.01,
+              "gemm": -11.02,
+              "gemm_tn+=": -3.16,
+              "gemm_nt": -4.94,
+              "sincos_bwd": -76.65,
+              "sincos_fwd": -93.64
+            }
+          },
+          "snapshot": "snapshots/20261215-231650-after-sincos_small.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 23:12",
+        "label": "before-sincos_small",
+        "source": "539d574f3e",
+        "tests_ok": true,
+        "step_ms": 135.8,
+        "gpu_exec_ms": 2490.83,
+        "launch_ms": 540.37,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 437.83,
+            "launch_ms": 54.83
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 272.56,
+            "launch_ms": 100.52
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 319.94,
+            "launch_ms": 36.98
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 382.46,
+            "launch_ms": 43.11
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 177.93,
+            "launch_ms": 71.39
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 79.95,
+            "launch_ms": 28.72
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 69.39,
+            "launch_ms": 45.7
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 30.9,
+            "launch_ms": 8.41
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.47,
+            "launch_ms": 1.36
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 44.97,
+            "launch_ms": 27.43
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.83,
+            "launch_ms": 1.37
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.59,
+            "launch_ms": 4.42
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.83,
+            "launch_ms": 2.47
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.29,
+            "launch_ms": 2.59
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 12.51,
+            "launch_ms": 8.31
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 18.85,
+            "launch_ms": 7.65
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 11.38,
+            "launch_ms": 6.61
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.66,
+            "launch_ms": 2.61
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 6.1,
+            "launch_ms": 3.0
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.55,
+            "launch_ms": 3.55
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.12,
+            "launch_ms": 1.79
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 171.92,
+            "launch_ms": 17.2
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 155.78,
+            "launch_ms": 8.99
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 91.15,
+            "launch_ms": 9.68
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 54.32,
+            "launch_ms": 6.97
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 11.09,
+            "launch_ms": 6.32
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.84,
+            "launch_ms": 3.24
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.66,
+            "launch_ms": 3.15
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.37,
+            "launch_ms": 11.28
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 7.34,
+            "launch_ms": 3.13
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.84,
+            "launch_ms": 2.63
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.57,
+            "launch_ms": 2.99
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 5.85,
+            "launch_ms": 1.93
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 49.6,
+            "gpu_exec_ms": 914.89,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 86.2,
+            "gpu_exec_ms": 1575.94,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-231352-before-sincos_small.json"
+      }
+    },
+    "attn_t96": {
+      "parent": "root",
+      "title": "attention fwd + bwd at T = 96, dh = 16 (430 ms, about 18% of roofline)",
+      "idea": "kernels were tuned on ngpt_arith (T = 21, dh 32); check occupancy and the T x T local arrays at T = 96",
+      "est_ms": 150.0,
+      "effort": 3,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [],
+      "notes": [
+        "Measured (B 144, T 96, H 8, dh 16): fwd 4.7 ms, bwd 7.8 ms per call. Path: HeadProducts needs dh >= 32, so PaddedHeads pads q, k, v (and do) to dh 32 and cuts the outputs: about 3 pad/cut passes in fwd and 7 in bwd, and outer sums twice as long. Forcing the work-group kernels (attn_fwd_wg / attn_bwd_wg) at T 96: fwd 31 ms, bwd 89 ms, far worse (serial softmax rows, global probs)."
+      ]
+    },
+    "normrows": {
+      "parent": "root",
+      "title": "normalize_rows fwd/bwd: one 32-lane work-group per row",
+      "idea": "one work-item per row loops d = 128 serially (95 ms, about 24% of roofline); as the stream kernel",
+      "est_ms": 70.0,
+      "effort": 1,
+      "status": "kept",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 23:11",
+          "verdict": "kept",
+          "notes": "normalize_fwd/bwd: one 32-lane work-group per row, wg_sum32 reduction (as stream_fwd)",
+          "before_step": 144.9,
+          "after_step": 134.2,
+          "delta": {
+            "step_ms": -10.7,
+            "gpu_exec_ms": -136.03,
+            "kernels": {
+              "attention_bwd": -3.98,
+              "sincos_bwd": -3.65,
+              "normalize_rows_fwd": -42.25,
+              "sphere_adam": -1.9,
+              "normalize_rows_bwd": -63.41,
+              "copy": 1.11,
+              "gemm_nt+=": -4.24,
+              "gemm_tn+=": -3.05,
+              "gemm_nt": -4.54,
+              "gemm": -2.13,
+              "softmax_xent": 1.55,
+              "sincos_fwd": -8.8
+            }
+          },
+          "snapshot": "snapshots/20261215-231227-after-normrows.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 23:09",
+        "label": "before-normrows",
+        "source": "7da4edba29",
+        "tests_ok": true,
+        "step_ms": 144.9,
+        "gpu_exec_ms": 2648.03,
+        "launch_ms": 602.36,
+        "kernels": {
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 276.29,
+            "launch_ms": 136.07
+          },
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 443.89,
+            "launch_ms": 58.46
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 330.6,
+            "launch_ms": 37.99
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 386.42,
+            "launch_ms": 42.52
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 178.28,
+            "launch_ms": 80.76
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 80.62,
+            "launch_ms": 32.99
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 68.66,
+            "launch_ms": 36.46
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 30.63,
+            "launch_ms": 6.67
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 45.48,
+            "launch_ms": 29.54
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.49,
+            "launch_ms": 2.02
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.77,
+            "launch_ms": 1.45
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 9.98,
+            "launch_ms": 5.69
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.8,
+            "launch_ms": 4.12
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.45,
+            "launch_ms": 2.61
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 11.06,
+            "launch_ms": 9.08
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 18.62,
+            "launch_ms": 10.56
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 12.43,
+            "launch_ms": 7.86
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.56,
+            "launch_ms": 3.52
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 6.05,
+            "launch_ms": 3.14
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.64,
+            "launch_ms": 4.03
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 1.74
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 179.65,
+            "launch_ms": 17.08
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 167.25,
+            "launch_ms": 10.57
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 96.74,
+            "launch_ms": 16.44
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 74.39,
+            "launch_ms": 3.85
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 54.48,
+            "launch_ms": 4.97
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 49.64,
+            "launch_ms": 3.47
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 11.66,
+            "launch_ms": 6.99
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 11.1,
+            "launch_ms": 2.81
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 9.76,
+            "launch_ms": 3.11
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.41,
+            "launch_ms": 9.95
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.08,
+            "launch_ms": 3.95
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 6.04,
+            "launch_ms": 1.93
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 51.1,
+            "gpu_exec_ms": 901.99,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 93.8,
+            "gpu_exec_ms": 1746.04,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-231042-before-normrows.json"
+      }
+    },
+    "embed_sum": {
+      "parent": "root",
+      "title": "Embedding forward: gather and sum the six tables in one kernel",
+      "idea": "6 embed_fwd + 5 axpy per forward (and the copies); one kernel reads the 6 rows and writes the sum",
+      "est_ms": 90.0,
+      "effort": 2,
+      "status": "rejected",
+      "created": "2026-12-15 22:48",
+      "results": [
+        {
+          "time": "2026-12-15 23:23",
+          "verdict": "rejected",
+          "notes": "ops::embedding_add (y += w[ids], one pass, mad(1, e, y) as axpy) and Embedding::forward_add; row_arith sums its 6 tables with 1 embedding_fwd + 5 embedding_add instead of 6 embedding_fwd + 5 axpy. Bitwise the same sums | auto-rejected: within noise (step -2.6 ms, gpu +58.3 ms); revert the code or finish again with --force",
+          "before_step": 130.4,
+          "after_step": 127.8,
+          "delta": {
+            "step_ms": -2.6,
+            "gpu_exec_ms": 58.29,
+            "kernels": {
+              "attention_fwd": 2.39,
+              "axpy": -41.49,
+              "embedding_add": 40.73,
+              "embedding_fwd": -36.08,
+              "embedding_bwd": 3.29,
+              "attention_bwd": 2.28,
+              "gemm_nt+=": 10.3,
+              "gemm_nt": 20.56,
+              "sincos_fwd": 5.25,
+              "gemm": 24.21,
+              "gemm_tn+=": 22.4
+            }
+          },
+          "snapshot": "snapshots/20261215-232511-after-embed_sum.json"
+        }
+      ],
+      "notes": [
+        "Reverted. Kernel-level net -36 ms per profiled epoch (axpy -41, embedding_fwd -36, embedding_add +41), about -0.9 ms/step per model: below the noise guard and not worth a new library op. Revisit together with other launch-count work."
+      ],
+      "before": {
+        "time": "2026-12-15 23:21",
+        "label": "before-embed_sum",
+        "source": "977b83497c",
+        "tests_ok": true,
+        "step_ms": 130.4,
+        "gpu_exec_ms": 2272.85,
+        "launch_ms": 600.95,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 433.47,
+            "launch_ms": 60.17
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 271.04,
+            "launch_ms": 107.49
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 373.24,
+            "launch_ms": 47.67
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 306.92,
+            "launch_ms": 40.22
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 174.15,
+            "launch_ms": 87.97
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 79.34,
+            "launch_ms": 32.64
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 64.97,
+            "launch_ms": 42.84
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.8,
+            "launch_ms": 8.97
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 43.17,
+            "launch_ms": 29.09
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.33,
+            "launch_ms": 1.34
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.89,
+            "launch_ms": 1.96
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.28,
+            "launch_ms": 6.26
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.9,
+            "launch_ms": 2.51
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.41,
+            "launch_ms": 2.67
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 11.72,
+            "launch_ms": 11.05
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 18.34,
+            "launch_ms": 9.64
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 11.5,
+            "launch_ms": 7.93
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.47,
+            "launch_ms": 4.16
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.75,
+            "launch_ms": 3.16
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.4,
+            "launch_ms": 3.96
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.09,
+            "launch_ms": 2.28
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 95.87,
+            "launch_ms": 19.48
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 87.81,
+            "launch_ms": 12.46
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 61.46,
+            "launch_ms": 10.74
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 53.09,
+            "launch_ms": 7.57
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 10.67,
+            "launch_ms": 6.64
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.34,
+            "launch_ms": 12.07
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.61,
+            "launch_ms": 3.24
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.39,
+            "launch_ms": 2.92
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 7.24,
+            "launch_ms": 3.78
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.52,
+            "launch_ms": 2.84
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.45,
+            "launch_ms": 3.25
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 6.2,
+            "launch_ms": 1.98
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 50.4,
+            "gpu_exec_ms": 895.47,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 80.0,
+            "gpu_exec_ms": 1377.38,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-232234-before-embed_sum.json"
+      }
+    },
+    "embed_sync": {
+      "parent": "root",
+      "title": "embedding_bwd drains the queue (host counting sort reads the ids) six times per step",
+      "idea": "sort once per id tensor for all tables sharing... or build the groups on the GPU; measure the launch/idle time first",
+      "est_ms": 40.0,
+      "effort": 2,
+      "status": "todo",
+      "created": "2026-12-15 22:48",
+      "results": [],
+      "notes": []
+    },
+    "narrow_wgrad_b": {
+      "parent": "narrow",
+      "title": "gemmt_rows: the same change as narrow_wgrad, measured properly",
+      "idea": "before measured with the new path disabled",
+      "est_ms": 150.0,
+      "effort": 1,
+      "status": "kept",
+      "created": "2026-12-15 22:56",
+      "results": [
+        {
+          "time": "2026-12-15 22:57",
+          "verdict": "kept",
+          "notes": "gemmt with n < 32 and m >= 4096: blocks of 64 rows write partials of all k*n outputs (gemmt_rows), gemmt_rows_sum adds them in block order",
+          "before_step": 162.4,
+          "after_step": 151.9,
+          "delta": {
+            "step_ms": -10.5,
+            "gpu_exec_ms": -193.41,
+            "kernels": {
+              "gemm": 13.44,
+              "axpy": -1.46,
+              "sincos_bwd": -5.54,
+              "gemm_tn+=": -205.35,
+              "attention_bwd": 1.55,
+              "gemm_nt": -2.2,
+              "copy": -2.03,
+              "embedding_fwd": 1.64,
+              "rmsnorm_bwd": 1.6,
+              "sequence_accuracy": 3.58,
+              "normalize_rows_bwd": -1.0,
+              "attention_fwd": 1.0,
+              "embedding_bwd": 2.1
+            }
+          },
+          "snapshot": "snapshots/20261215-225859-after-narrow_wgrad_b.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 22:56",
+        "label": "before-narrow_wgrad_b",
+        "source": "b3250e6796",
+        "tests_ok": true,
+        "step_ms": 162.4,
+        "gpu_exec_ms": 2939.4,
+        "launch_ms": 596.5,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 647.66,
+            "launch_ms": 57.96
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 271.12,
+            "launch_ms": 118.99
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 317.68,
+            "launch_ms": 40.79
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 363.77,
+            "launch_ms": 49.21
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 176.0,
+            "launch_ms": 76.2
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 190.59,
+            "launch_ms": 6.46
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 82.86,
+            "launch_ms": 33.26
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 64.82,
+            "launch_ms": 40.91
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.73,
+            "launch_ms": 10.18
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.53,
+            "launch_ms": 2.64
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 43.21,
+            "launch_ms": 26.86
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.89,
+            "launch_ms": 1.35
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.19,
+            "launch_ms": 5.12
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.41,
+            "launch_ms": 3.7
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.88,
+            "launch_ms": 2.5
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 21.03,
+            "launch_ms": 12.87
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 11.13,
+            "launch_ms": 9.1
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.75,
+            "launch_ms": 3.91
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.55,
+            "launch_ms": 2.37
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.44,
+            "launch_ms": 3.64
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 2.73
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 173.96,
+            "launch_ms": 23.51
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 149.0,
+            "launch_ms": 9.07
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 87.82,
+            "launch_ms": 12.48
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 69.49,
+            "launch_ms": 2.58
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 52.58,
+            "launch_ms": 6.74
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 45.89,
+            "launch_ms": 3.78
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 10.97,
+            "launch_ms": 7.38
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.67,
+            "launch_ms": 3.82
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.3,
+            "launch_ms": 8.11
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.66,
+            "launch_ms": 2.67
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 7.74,
+            "launch_ms": 2.24
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.01,
+            "launch_ms": 3.34
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 54.3,
+            "gpu_exec_ms": 972.0,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 108.1,
+            "gpu_exec_ms": 1967.4,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-225733-before-narrow_wgrad_b.json"
+      }
+    },
+    "narrow_dx_b": {
+      "parent": "narrow",
+      "title": "gemm_nt_short with 16 x 16 work-groups",
+      "idea": "narrow_dx used 16 x 1 work-groups (110k tiny groups): 3x slower than gemm_generic",
+      "est_ms": 40.0,
+      "effort": 1,
+      "status": "rejected",
+      "created": "2026-12-15 23:02",
+      "results": [
+        {
+          "time": "2026-12-15 23:04",
+          "verdict": "rejected",
+          "notes": "gemm_nt_short (k < 16) with 16 x 16 work-groups | auto-rejected: within noise (step +4.8 ms, gpu +146.9 ms); revert the code or finish again with --force",
+          "before_step": 151.3,
+          "after_step": 156.1,
+          "delta": {
+            "step_ms": 4.8,
+            "gpu_exec_ms": 146.91,
+            "kernels": {
+              "stream_update_bwd": -1.03,
+              "sincos_fwd": 1.49,
+              "copy": 1.4,
+              "gemm_nt": 12.18,
+              "gemm_tn+=": 7.13,
+              "gemm_nt+=": 105.95,
+              "normalize_rows_bwd": -2.03,
+              "axpy": 2.62,
+              "sincos_bwd": 4.81,
+              "sequence_accuracy": 3.2,
+              "gemm": 10.5
+            }
+          },
+          "snapshot": "snapshots/20261215-230543-after-narrow_dx_b.json"
+        }
+      ],
+      "notes": [
+        "Reverted: gemm_generic's 16x16 local-memory tiles beat one work-item per output for k = 8 even though half of each tile is zeros. The roofline for this op is only ~40 ms per profiled epoch anyway; not worth a third try."
+      ],
+      "before": {
+        "time": "2026-12-15 23:02",
+        "label": "before-narrow_dx_b",
+        "source": "8a8ae1fbd7",
+        "tests_ok": true,
+        "step_ms": 151.3,
+        "gpu_exec_ms": 2672.37,
+        "launch_ms": 612.8,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 421.96,
+            "launch_ms": 62.28
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 269.83,
+            "launch_ms": 133.38
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 302.77,
+            "launch_ms": 36.11
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 361.7,
+            "launch_ms": 43.72
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 175.34,
+            "launch_ms": 73.89
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 186.44,
+            "launch_ms": 8.63
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 79.39,
+            "launch_ms": 35.22
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 64.22,
+            "launch_ms": 41.56
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 30.39,
+            "launch_ms": 9.15
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.53,
+            "launch_ms": 1.95
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 43.34,
+            "launch_ms": 28.96
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.76,
+            "launch_ms": 4.04
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.25,
+            "launch_ms": 4.67
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.92,
+            "launch_ms": 2.48
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.45,
+            "launch_ms": 2.6
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 19.45,
+            "launch_ms": 13.45
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 10.5,
+            "launch_ms": 7.45
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.44,
+            "launch_ms": 2.42
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 5.67,
+            "launch_ms": 3.72
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.36,
+            "launch_ms": 3.61
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.1,
+            "launch_ms": 1.68
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 166.51,
+            "launch_ms": 23.45
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 146.62,
+            "launch_ms": 8.47
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 85.37,
+            "launch_ms": 11.29
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 70.01,
+            "launch_ms": 4.45
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 52.34,
+            "launch_ms": 9.72
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 45.77,
+            "launch_ms": 3.48
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 10.27,
+            "launch_ms": 11.0
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.53,
+            "launch_ms": 2.84
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.14,
+            "launch_ms": 8.49
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.47,
+            "launch_ms": 3.81
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 7.46,
+            "launch_ms": 2.72
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 8.06,
+            "launch_ms": 2.12
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 54.5,
+            "gpu_exec_ms": 975.0,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 96.8,
+            "gpu_exec_ms": 1697.37,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-230406-before-narrow_dx_b.json"
+      }
+    },
+    "attn_dh16": {
+      "parent": "attn_t96",
+      "title": "HeadProducts with dh 16: inputs unpadded (sum length D 16), only the dh-column outputs (o, dq, dk, dv) go through 32-wide padded temporaries then a cut",
+      "idea": "saves the input pads and half of the q k^T / dO V^T sums; the 32-column output tiles read the next head's columns as junk that the cut drops (the last head reads past the row: Source tail)",
+      "est_ms": 250.0,
+      "effort": 3,
+      "status": "kept",
+      "created": "2026-12-15 23:19",
+      "results": [
+        {
+          "time": "2026-12-15 23:28",
+          "verdict": "kept",
+          "notes": "HeadProducts::fits takes dh 16: q, k, v, do unpadded (sums of 16), outputs o / dq / dk / dv through 32-column-per-head temporaries (rows_out, WO) cut by resize; sources that output tiles read past the head get the tail copy. Microbenchmark B144 T96 H8: fwd 4.6 -> 2.9 ms, bwd 7.6 -> 5.3 ms, same checksums",
+          "before_step": 120.5,
+          "after_step": 120.8,
+          "delta": {
+            "step_ms": 0.3,
+            "gpu_exec_ms": -251.45,
+            "kernels": {
+              "stream_update_bwd": 3.61,
+              "gemm_tn+=": -25.86,
+              "gemm_nt": -16.31,
+              "attention_fwd": -74.34,
+              "sincos_bwd": -1.05,
+              "attention_bwd": -98.85,
+              "gemm_nt+=": -5.68,
+              "sincos_fwd": -2.97,
+              "embedding_bwd": -2.01,
+              "gemm": -24.8
+            }
+          },
+          "snapshot": "snapshots/20261215-232958-after-attn_dh16.json"
+        }
+      ],
+      "notes": [],
+      "before": {
+        "time": "2026-12-15 23:26",
+        "label": "before-attn_dh16",
+        "source": "977b83497c",
+        "tests_ok": true,
+        "step_ms": 120.5,
+        "gpu_exec_ms": 2372.68,
+        "launch_ms": 692.11,
+        "kernels": {
+          "gemm_tn+=": {
+            "calls": 400,
+            "gpu_ms": 457.43,
+            "launch_ms": 82.6
+          },
+          "attention_bwd": {
+            "calls": 40,
+            "gpu_ms": 275.7,
+            "launch_ms": 127.68
+          },
+          "gemm_nt": {
+            "calls": 281,
+            "gpu_ms": 333.66,
+            "launch_ms": 43.75
+          },
+          "gemm": {
+            "calls": 419,
+            "gpu_ms": 395.71,
+            "launch_ms": 49.95
+          },
+          "attention_fwd": {
+            "calls": 42,
+            "gpu_ms": 176.35,
+            "launch_ms": 85.12
+          },
+          "axpy": {
+            "calls": 412,
+            "gpu_ms": 80.3,
+            "launch_ms": 34.21
+          },
+          "embedding_bwd": {
+            "calls": 240,
+            "gpu_ms": 67.64,
+            "launch_ms": 40.44
+          },
+          "rmsnorm_bwd": {
+            "calls": 60,
+            "gpu_ms": 29.76,
+            "launch_ms": 8.45
+          },
+          "swiglu_bwd": {
+            "calls": 20,
+            "gpu_ms": 31.21,
+            "launch_ms": 1.32
+          },
+          "embedding_fwd": {
+            "calls": 252,
+            "gpu_ms": 44.8,
+            "launch_ms": 37.38
+          },
+          "swiglu_fwd": {
+            "calls": 21,
+            "gpu_ms": 19.75,
+            "launch_ms": 1.49
+          },
+          "rmsnorm_fwd": {
+            "calls": 63,
+            "gpu_ms": 10.19,
+            "launch_ms": 4.36
+          },
+          "rope_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.84,
+            "launch_ms": 2.5
+          },
+          "rope_fwd": {
+            "calls": 42,
+            "gpu_ms": 10.42,
+            "launch_ms": 2.55
+          },
+          "copy": {
+            "calls": 103,
+            "gpu_ms": 18.24,
+            "launch_ms": 11.27
+          },
+          "sequence_accuracy": {
+            "calls": 84,
+            "gpu_ms": 12.44,
+            "launch_ms": 7.54
+          },
+          "softmax_xent": {
+            "calls": 42,
+            "gpu_ms": 10.83,
+            "launch_ms": 7.64
+          },
+          "adam_multi": {
+            "calls": 40,
+            "gpu_ms": 3.52,
+            "launch_ms": 2.9
+          },
+          "token_accuracy": {
+            "calls": 42,
+            "gpu_ms": 6.04,
+            "launch_ms": 3.64
+          },
+          "sum_squares_acc": {
+            "calls": 40,
+            "gpu_ms": 3.52,
+            "launch_ms": 3.76
+          },
+          "fill": {
+            "calls": 40,
+            "gpu_ms": 0.11,
+            "launch_ms": 1.81
+          },
+          "sincos_bwd": {
+            "calls": 120,
+            "gpu_ms": 96.98,
+            "launch_ms": 30.09
+          },
+          "gemm_nt+=": {
+            "calls": 120,
+            "gpu_ms": 97.46,
+            "launch_ms": 17.14
+          },
+          "sincos_fwd": {
+            "calls": 126,
+            "gpu_ms": 65.18,
+            "launch_ms": 11.2
+          },
+          "stream_update_bwd": {
+            "calls": 40,
+            "gpu_ms": 50.4,
+            "launch_ms": 13.74
+          },
+          "temperature_fwd": {
+            "calls": 126,
+            "gpu_ms": 2.37,
+            "launch_ms": 21.59
+          },
+          "temperature_bwd": {
+            "calls": 120,
+            "gpu_ms": 11.53,
+            "launch_ms": 9.96
+          },
+          "normalize_rows_bwd": {
+            "calls": 40,
+            "gpu_ms": 10.79,
+            "launch_ms": 6.11
+          },
+          "stream_update_fwd": {
+            "calls": 42,
+            "gpu_ms": 11.01,
+            "launch_ms": 4.31
+          },
+          "normalize_rows_fwd": {
+            "calls": 42,
+            "gpu_ms": 7.61,
+            "launch_ms": 5.07
+          },
+          "scale_by": {
+            "calls": 41,
+            "gpu_ms": 6.7,
+            "launch_ms": 4.73
+          },
+          "sphere_adam": {
+            "calls": 20,
+            "gpu_ms": 8.11,
+            "launch_ms": 3.11
+          },
+          "dot_acc": {
+            "calls": 20,
+            "gpu_ms": 6.09,
+            "launch_ms": 4.71
+          }
+        },
+        "models": {
+          "llama": {
+            "step_ms": 48.5,
+            "gpu_exec_ms": 889.35,
+            "val_loss": 2.5093
+          },
+          "ngpt": {
+            "step_ms": 72.0,
+            "gpu_exec_ms": 1483.33,
+            "val_loss": 2.5838
+          }
+        },
+        "file": "snapshots/20261215-232753-before-attn_dh16.json"
+      }
+    }
+  }
+}
