@@ -80,7 +80,11 @@ Copying a Tensor copies the handle, never the data.
 | `to_vector()` | F32 to `std::vector<float>` |
 
 **`Workspace`**: per-step bump allocator. `take(shape, dtype)`, `zeros(shape, dtype)`,
-`reset()`, `peak()`. Grows during the first steps, then reuses one block of peak size.
+`reset()`, `peak()`. Grows in blocks during the first step; `reset()` then takes the same
+blocks again from the first, giving the ends no take reached back to the arena (they become one
+block of peak size when no tensor uses them any more). `mark()` / `rewind(mark)` give back
+everything taken since the mark, for temporaries nothing reads afterwards (a layer's backward:
+`Sequential` rewinds after each layer).
 
 ## kernels/cpu.hpp (`ml::cpu`)
 

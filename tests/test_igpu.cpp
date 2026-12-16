@@ -781,6 +781,29 @@ void training_matches() {
 
 }  // namespace
 
+// Ends of workspace blocks that no take reached go back to the arena at reset, the same takes
+// land in the same places again, and device_memory_peak sees the most that was in use.
+void workspace_shrinks() {
+    const Device  gpu = Device::igpu();
+    ml::Workspace ws(gpu);
+    ml::reset_device_memory_peak(gpu);
+    const std::size_t          before = ml::device_memory_used(gpu);
+    std::vector<std::uint32_t> first;
+    for (int i = 0; i < 4; ++i) {  // 0.7 MB: a second one never fits a 1 MB block
+        first.push_back(ws.take({180000}).arena_offset());
+    }
+    const ml::Tensor  alive = ws.take({10});  // blocks still in use: no merge
+    const std::size_t grown = ml::device_memory_used(gpu);
+    CHECK(ml::device_memory_peak(gpu) >= grown);
+    ws.reset();
+    CHECK(ml::device_memory_used(gpu) < grown);  // the unused ends went back
+    for (int i = 0; i < 4; ++i) {
+        CHECK(ws.take({180000}).arena_offset() == first[static_cast<std::size_t>(i)]);
+    }
+    CHECK(ml::device_memory_used(gpu) > before);
+    CHECK(alive.defined());
+}
+
 int main() {
     if (!ml::device_available(Device::igpu())) {
         std::printf("test_igpu: no iGPU available, skipped\n");
@@ -788,5 +811,6 @@ int main() {
     }
     ops_match();
     training_matches();
+    workspace_shrinks();
     TEST_MAIN_END();
 }

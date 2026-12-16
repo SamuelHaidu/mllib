@@ -54,6 +54,7 @@ struct Storage {
     std::uint32_t arena = 0;        // iGPU: byte offset into the arena
 
     static std::shared_ptr<Storage> allocate(std::size_t bytes, Device d);
+    void shrink(std::size_t keep);  // iGPU: gives all but the first `keep` bytes back to the arena
     Storage() = default;
     ~Storage();
     Storage(const Storage&)            = delete;
@@ -113,10 +114,21 @@ public:
     std::size_t peak() const { return peak_; }
     Device      device() const { return device_; }
 
+    // Everything taken after mark() is given back by rewind(mark): for temporaries of a part of
+    // a step (one layer's backward) that nothing reads afterwards. Queued kernels that still
+    // read them run before the ones that reuse the memory (in-order queue).
+    struct Mark {
+        std::size_t block = 0, used = 0, step = 0;
+    };
+    Mark mark() const { return {cur_, used_, step_}; }
+    void rewind(const Mark& m);
+
 private:
     Device                                device_;
     std::vector<std::shared_ptr<Storage>> blocks_;
-    std::size_t                           used_ = 0;  // in the last block
+    std::vector<std::size_t>              high_;      // the most each block has held
+    std::size_t                           cur_  = 0;  // the block takes come from
+    std::size_t                           used_ = 0;  // in that block
     std::size_t                           step_ = 0;  // this step, all blocks
     std::size_t                           peak_ = 0;
 };

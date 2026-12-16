@@ -406,7 +406,9 @@ void Sequential::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
         } else {
             gin = dx;  // may be empty: first layer skips dx
         }
+        const Workspace::Mark before = ctx.ws->mark();  // the layer's temporaries end with it
         layers_[i]->backward(g, gin, ctx);
+        ctx.ws->rewind(before);
         g = gin;
     }
 }

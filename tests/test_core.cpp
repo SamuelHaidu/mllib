@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 #include "check.hpp"
 #include "ml/ml.hpp"
@@ -41,6 +42,31 @@ void test_workspace() {
     ws.take({1000, 1000});
     ws.take({10});
     CHECK(ws.peak() == peak);  // steady state: same footprint
+}
+
+// mark / rewind give the memory back; after reset the same takes land in the same places, even
+// with tensors of the last step still alive (layers keep what their backward needs).
+void test_workspace_rewind() {
+    ml::Workspace             ws;
+    const ml::Tensor          kept = ws.take({1000});
+    const ml::Workspace::Mark m    = ws.mark();
+    const ml::Tensor          a    = ws.take({500});
+    ws.rewind(m);
+    const ml::Tensor b = ws.take({500});
+    CHECK(a.raw() == b.raw());        // the rewound memory is taken again
+    CHECK(ws.peak() == 4032 + 2048);  // the rewound take counts once
+    std::vector<const std::byte*> first;
+    for (int i = 0; i < 6; ++i) {
+        first.push_back(ws.take({300000}).raw());  // 1.2 MB each: several blocks
+    }
+    const ml::Tensor alive = ws.take({10});  // a view of the last block stays alive
+    ws.reset();
+    (void)ws.take({1000});
+    (void)ws.take({500});
+    for (int i = 0; i < 6; ++i) {
+        CHECK(ws.take({300000}).raw() == first[static_cast<std::size_t>(i)]);
+    }
+    CHECK(alive.raw() != nullptr);
 }
 
 void test_gemm() {
@@ -233,6 +259,7 @@ void test_muon() {
 int main() {
     test_tensor();
     test_workspace();
+    test_workspace_rewind();
     test_gemm();
     test_config();
     test_schedule();

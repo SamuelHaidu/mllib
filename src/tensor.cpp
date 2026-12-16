@@ -89,6 +89,13 @@ std::shared_ptr<Storage> Storage::allocate(std::size_t bytes, Device d) {
     return s;
 }
 
+void Storage::shrink(std::size_t keep) {
+    if (device.kind == DeviceKind::IGpu && keep < bytes) {
+        igpu::shrink(arena, keep);
+        bytes = keep;
+    }
+}
+
 Storage::~Storage() {
     if (device.kind == DeviceKind::IGpu) {
         igpu::release(arena);
@@ -213,21 +220,33 @@ Workspace::Workspace(Device d) : device_(d) {
 
 Tensor Workspace::take(const Shape& s, DType t) {
     const std::size_t need = (static_cast<std::size_t>(s.numel()) * dtype_size(t) + 63) / 64 * 64;
-    if (blocks_.empty() || used_ + need > blocks_.back()->bytes) {
+    while (cur_ < blocks_.size() && used_ + need > blocks_[cur_]->bytes) {  // the next block
+        ++cur_;
+        used_ = 0;
+    }
+    if (cur_ == blocks_.size()) {
         // New block: at least 1 MiB, doubling up to 64 MiB (a batch a little larger than the ones
-        // before must not need twice the memory). Earlier blocks stay alive for live views.
+        // before must not need twice the memory).
         constexpr std::size_t kMiB = std::size_t{1} << 20;
         const std::size_t     prev = blocks_.empty() ? 0 : blocks_.back()->bytes;
         blocks_.push_back(
             Storage::allocate(std::max({need, std::min(prev * 2, 64 * kMiB), kMiB}), device_)
         );
+        high_.push_back(0);
         used_ = 0;
     }
-    Tensor x(blocks_.back(), used_, s, t);
+    Tensor x(blocks_[cur_], used_, s, t);
     used_ += need;
+    high_[cur_] = std::max(high_[cur_], used_);
     step_ += need;
     peak_ = std::max(peak_, step_);
     return x;
+}
+
+void Workspace::rewind(const Mark& m) {
+    cur_  = m.block;
+    used_ = m.used;
+    step_ = m.step;
 }
 
 Tensor Workspace::zeros(const Shape& s, DType t) {
@@ -241,10 +260,24 @@ Tensor Workspace::zeros(const Shape& s, DType t) {
 }
 
 void Workspace::reset() {
-    if (blocks_.size() > 1) {  // settle into one block: the peak and 1/8 spare for larger batches
+    // Several blocks become one of the peak size (and 1/8 spare for larger batches) only when no
+    // tensor still uses them: replacing blocks that layers still hold would need both at once.
+    // Otherwise the blocks are taken again from the first.
+    const bool unused = std::all_of(blocks_.begin(), blocks_.end(), [](const auto& b) {
+        return b.use_count() == 1;
+    });
+    if (blocks_.size() > 1 && unused) {
         blocks_.clear();
         blocks_.push_back(Storage::allocate((peak_ + (peak_ / 8) + 63) / 64 * 64, device_));
+        high_.assign(1, 0);
+    } else if (blocks_.size() > 1) {
+        // The ends of blocks that no take reached (a take that did not fit went on to the next
+        // block) go back to the arena: the same takes land in the same places next step.
+        for (std::size_t i = 0; i < blocks_.size(); ++i) {
+            blocks_[i]->shrink(std::max<std::size_t>(high_[i], 64));
+        }
     }
+    cur_  = 0;
     used_ = 0;
     step_ = 0;
 }
