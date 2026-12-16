@@ -14,7 +14,8 @@ int llama_ff(int d) {  // same default as RecurrentBlock
 }
 }  // namespace
 
-LlamaBlock::LlamaBlock(int d, LlamaBlockOptions o) : d_(d), dh_(d / o.heads), o_(o) {
+LlamaBlock::LlamaBlock(int d, LlamaBlockOptions o) : d_(d), dh_(d / o.heads), o_(o), rng_(o.seed) {
+    ML_CHECK(o.ffn_dropout >= 0 && o.ffn_dropout < 1, "LlamaBlock: ffn_dropout must be in [0, 1)");
     ML_CHECK(o.heads > 0 && d % o.heads == 0 && dh_ % 2 == 0, "LlamaBlock: d / heads must be even");
     const DenseOptions nobias{.bias = false};
     norm1_  = &add_module<RMSNorm>("norm1", d, o.eps);
@@ -56,7 +57,20 @@ void LlamaBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
         Tensor x1 = ctx.ws->take(s);
         ops::copy(m, x1);
         ops::axpy(x, x1);  // x1 = x + attention
-        const Tensor f = (*ffn_)((*norm2_)(x1, ctx), ctx);
+        Tensor f = (*ffn_)((*norm2_)(x1, ctx), ctx);
+        if (ctx.training && o_.ffn_dropout > 0) {
+            if (!keep_mask_ || !mask_.defined() || mask_.shape() != f.shape()) {
+                Tensor      fresh = Tensor::empty(f.shape());
+                const float keep  = 1.0F - o_.ffn_dropout;
+                for (std::int64_t i = 0; i < fresh.numel(); ++i) {
+                    fresh.f32()[i] = rng_.uniform() < keep ? 1.0F / keep : 0.0F;
+                }
+                mask_ = fresh.to(f.device());
+            }
+            Tensor dropped = ctx.ws->take(f.shape());
+            ops::mul(f, mask_, dropped);
+            f = dropped;
+        }
         ops::copy(x1, y);
         ops::axpy(f, y);  // y = x1 + ffn
     }
@@ -108,7 +122,12 @@ void LlamaBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     if (ffn_ != nullptr) {
         dx1        = ctx.ws->take(s);
         Tensor dn2 = ctx.ws->take(s);
-        ffn_->backward(dy, dn2, ctx);
+        Tensor df  = dy;
+        if (o_.ffn_dropout > 0) {
+            df = ctx.ws->take(s);
+            ops::mul(dy, mask_, df);
+        }
+        ffn_->backward(df, dn2, ctx);
         norm2_->backward(dn2, dx1, ctx);
         ops::axpy(dy, dx1);
     }

@@ -31,7 +31,7 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | `ml/ops.hpp` | Tensor ops (`ml::ops`) |
 | `ml/module.hpp` | `Parameter`, `Init`, `Manifold`, `Context`, `Module`, `Layer` |
 | `ml/layers.hpp` | `Dense`, `Sigmoid`, `Embedding`, `SinCosDense`, `RMSNorm`, `SwiGLU`, `Sequential`, `adacos_scale` |
-| `ml/llama.hpp` | `LlamaBlock` (`LlamaBlockOptions`): pre-norm RMSNorm, RoPE attention, SwiGLU; decoding with a KV cache |
+| `ml/llama.hpp` | `LlamaBlock` (`LlamaBlockOptions`): pre-norm RMSNorm, RoPE attention, SwiGLU, optional dropout on the feed-forward output (`ffn_dropout`, training only); decoding with a KV cache |
 | `ml/moe.hpp` | `TopOneMoE` (`MoEOptions`): top-1 router between a SwiGLU and a residual block, with balancing |
 | `ml/recurrent.hpp` | `ComplexGateLRU`, `PairRecurrentBlock`, `RecurrentBlock` (`RecurrentBlockOptions`): Euclidean pre-norm residual block, complex or real gated LRU + SwiGLU |
 | `ml/ngpt.hpp` | `StreamUpdate`, `CausalSelfAttention` (`AttentionOptions`: `window`, `second_query`), `NGPTBlock` (`LruOptions` sidecar), `Readout` |

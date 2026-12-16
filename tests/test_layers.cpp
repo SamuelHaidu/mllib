@@ -35,6 +35,79 @@ void expect_ok(ml::Layer& l, const ml::Tensor& x, const char* what) {
 }  // namespace
 
 int main() {
+    {  // dropout: the backward follows the mask; off outside training
+        ml::LlamaBlock b(8, {.heads = 2, .ff = 16, .ffn_dropout = 0.3F, .seed = 4});
+        b.keep_dropout_mask(true);  // gradcheck differentiates without training: by hand here
+        b.to(ml::Device::cpu(), 11);
+        {
+            ml::Workspace    w;
+            ml::Context      on{&w, true};
+            const ml::Tensor x0 = random({2, 5, 8}, 31), r = random({2, 5, 8}, 33);
+            const auto       objective = [&](const ml::Tensor& in) {
+                w.reset();
+                const std::vector<float> y = b(in, on).to_vector(), rv = r.to_vector();
+                double                   sum = 0;
+                for (std::size_t i = 0; i < y.size(); ++i) {
+                    sum += static_cast<double>(y[i]) * rv[i];
+                }
+                return sum;
+            };
+            (void)objective(x0);
+            ml::Tensor dx = ml::Tensor::empty(x0.shape());
+            for (ml::Parameter* p : b.parameters()) {
+                ml::ops::fill(p->grad, 0.0F);
+            }
+            b.backward(r, dx, on);
+            ml::Parameter* w_ff = nullptr;
+            for (ml::Parameter* p : b.parameters()) {
+                w_ff = p->name == "ffn.gate_up.weight" ? p : w_ff;
+            }
+            const std::vector<float> gx = dx.to_vector(), gw = w_ff->grad.to_vector(),
+                                     wv = w_ff->value.to_vector();
+            for (const bool weights : {false, true}) {  // along the gradient: slope = |grad|
+                const std::vector<float>& g    = weights ? gw : gx;
+                double                    norm = 0;
+                for (const float v : g) {
+                    norm += static_cast<double>(v) * v;
+                }
+                norm             = std::sqrt(norm);
+                const auto shift = [&](double h) {
+                    ml::Tensor in = x0;
+                    if (weights) {
+                        for (std::size_t i = 0; i < g.size(); ++i) {
+                            w_ff->value.f32()[i] = wv[i] + static_cast<float>(h * g[i] / norm);
+                        }
+                    } else {
+                        in = ml::Tensor::empty(x0.shape());
+                        for (std::size_t i = 0; i < g.size(); ++i) {
+                            in.f32()[i] = x0.f32()[i] + static_cast<float>(h * g[i] / norm);
+                        }
+                    }
+                    return objective(in);
+                };
+                const double slope = (shift(1e-2) - shift(-1e-2)) / 2e-2;
+                std::copy(wv.begin(), wv.end(), w_ff->value.f32());
+                std::printf(
+                    "  LlamaBlock, ffn dropout 0.3, %-7s  slope %.5f, gradient %.5f\n",
+                    weights ? "weights" : "input",
+                    slope,
+                    norm
+                );
+                CHECK(std::abs(slope - norm) < 5e-3 * norm);
+            }
+        }
+        ml::LlamaBlock plain(8, {.heads = 2, .ff = 16});
+        b.to(ml::Device::cpu(), 11);
+        plain.to(ml::Device::cpu(), 11);
+        ml::Workspace            ws;
+        ml::Context              train{&ws, true}, use{&ws, false};
+        const ml::Tensor         x = random({2, 5, 8}, 32);
+        const std::vector<float> a = b(x, use).to_vector(), c = plain(x, use).to_vector(),
+                                 d = b(x, train).to_vector();
+        CHECK(a == c && a != d);
+        b.keep_dropout_mask(false);
+        CHECK(b(x, train).to_vector() != d);  // a new mask each time
+    }
     {
         ml::Dense d(6, 4);
         expect_ok(d, random({5, 6}, 1), "Dense");
