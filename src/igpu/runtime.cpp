@@ -272,6 +272,8 @@ Off Runtime::allocate(std::size_t bytes) {
             free_.erase(free_.begin() + static_cast<std::ptrdiff_t>(i));
         }
         used_.push_back({off, need});
+        used_bytes_ += need;
+        peak_bytes_ = std::max(peak_bytes_, memory_used());
         return static_cast<Off>(off);
     }
     throw std::runtime_error(
@@ -290,6 +292,24 @@ void Runtime::release(Off off) {
     }
     Block blk = *it;
     used_.erase(it);
+    used_bytes_ -= blk.size;
+    add_free(blk);
+}
+
+void Runtime::shrink(Off off, std::size_t bytes) {
+    const auto it =
+        std::find_if(used_.begin(), used_.end(), [&](const Block& b) { return b.off == off; });
+    const std::size_t need = (std::max<std::size_t>(bytes, 4) + kSlack + 63) & ~std::size_t{63};
+    if (it == used_.end() || need >= it->size) {
+        return;
+    }
+    const Block tail{it->off + need, it->size - need};
+    it->size = need;
+    used_bytes_ -= tail.size;
+    add_free(tail);
+}
+
+void Runtime::add_free(Block blk) {  // into the sorted free list, merged with its neighbours
     auto pos = std::lower_bound(
         free_.begin(), free_.end(), blk.off, [](const Block& b, std::size_t o) { return b.off < o; }
     );
@@ -305,11 +325,7 @@ void Runtime::release(Off off) {
 }
 
 std::size_t Runtime::memory_used() const {
-    std::size_t total = std::size_t{max_jobs_} * sizeof(Job);
-    for (const Block& b : used_) {
-        total += b.size;
-    }
-    return total;
+    return (std::size_t{max_jobs_} * sizeof(Job)) + used_bytes_;
 }
 
 // ---- kernels ---------------------------------------------------------------------------------

@@ -179,6 +179,7 @@ int main(int argc, char** argv) try {
             wait_for_device();
             t0 = ml::monotonic_seconds();
             ml::prof::enable(profile);
+            ml::reset_device_memory_peak(device);  // the window of compare_torch.py's peak
         }
         const ml::Logs logs = model.train_on_batch(train.next());
         csv << s << ',' << logs.get("loss") << ',' << logs.get("grad_norm") << '\n';
@@ -193,13 +194,16 @@ int main(int argc, char** argv) try {
         ml::prof::enable(false);
     }
     const std::size_t memory = ml::device_memory_used(device);
+    const std::size_t peak   = ml::device_memory_peak(device);  // as torch's max_memory_allocated
     const double      loss   = model.evaluate(val).get("loss");
     model.save_weights(run.path("weights.safetensors"));
     std::printf(
-        "mllib: %.1f ms/step  %.0f tokens/s  memory %.0f MiB  validation loss %.4f\n",
+        "mllib: %.1f ms/step  %.0f tokens/s  memory %.0f MiB (peak %.0f MiB)  validation loss "
+        "%.4f\n",
         ms,
         1e3 * batch * T / ms,
         static_cast<double>(memory) / (1 << 20),
+        static_cast<double>(peak) / (1 << 20),
         loss
     );
     return 0;

@@ -43,6 +43,10 @@ bool        device_available(Device d);  // iGPU: backend built, GPU present, ke
 // Bytes of GPU memory in use: live tensors plus the runtime's own buffers. Not tracked on the
 // CPU (0). Constant from step to step once training has warmed up.
 std::size_t device_memory_used(Device d);
+// The most device_memory_used has been since the start or the last reset (as torch's
+// max_memory_allocated): what the arena must hold, ML_IGPU_ARENA_MB included.
+std::size_t device_memory_peak(Device d);
+void        reset_device_memory_peak(Device d);
 
 double monotonic_seconds();  // for measuring durations; the zero point is arbitrary
 

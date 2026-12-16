@@ -68,6 +68,16 @@ std::size_t device_memory_used(Device d) {
     return d.kind == DeviceKind::Cpu ? 0 : igpu::memory_used();
 }
 
+std::size_t device_memory_peak(Device d) {
+    return d.kind == DeviceKind::Cpu ? 0 : igpu::memory_peak();
+}
+
+void reset_device_memory_peak(Device d) {
+    if (d.kind != DeviceKind::Cpu) {
+        igpu::reset_memory_peak();
+    }
+}
+
 std::string device_name(Device d) {
     return (d.kind == DeviceKind::Cpu ? "cpu:" : "igpu:") + std::to_string(d.index);
 }

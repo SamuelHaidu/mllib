@@ -31,6 +31,15 @@ void sync() {
 std::size_t memory_used() {
     return Runtime::get().memory_used();
 }
+std::size_t memory_peak() {
+    return Runtime::get().memory_peak();
+}
+void shrink(std::uint32_t off, std::size_t bytes) {
+    Runtime::get().shrink(off, bytes);
+}
+void reset_memory_peak() {
+    Runtime::get().reset_memory_peak();
+}
 void measure_peaks(double& gflops, double& dram_gbs, double& cache_gbs) {
     Runtime::get().measure_peaks(gflops, dram_gbs, cache_gbs);
 }
@@ -61,6 +70,13 @@ void sync() {
 }
 std::size_t memory_used() {
     return 0;
+}
+std::size_t memory_peak() {
+    return 0;
+}
+void shrink(std::uint32_t /*off*/, std::size_t /*bytes*/) {
+}
+void reset_memory_peak() {
 }
 void measure_peaks(double& gflops, double& dram_gbs, double& cache_gbs) {
     gflops = dram_gbs = cache_gbs = 0;

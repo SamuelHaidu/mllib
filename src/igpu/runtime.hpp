@@ -46,8 +46,11 @@ public:
     // after every block (the assembly reads a little past the end). Not zeroed.
     Off  allocate(std::size_t bytes);
     void release(Off off);
+    void shrink(Off off, std::size_t bytes);  // keeps the first bytes of a block, frees the rest
     // Bytes of live arena blocks (tensors and reused temporaries) plus the job table.
     std::size_t memory_used() const;
+    std::size_t memory_peak() const { return peak_bytes_; }
+    void        reset_memory_peak() { peak_bytes_ = memory_used(); }
 
     // C[m,n] (+)= A[m,k] B[k,n], strides in floats. Assembly when the shape and alignment fit.
     void gemm(Off a, int lda, Off b, int ldb, Off c, int ldc, int m, int n, int k, bool acc);
@@ -141,6 +144,7 @@ private:
     struct Block {
         std::size_t off, size;
     };
+    void add_free(Block blk);  // into the sorted free list, merged with its neighbours
 
     cl_device_id                                                device_   = nullptr;
     cl_context                                                  context_  = nullptr;
@@ -165,7 +169,9 @@ private:
     Off                                                         tr_tmp_        = 0;  // gemm_nt B^T
     std::size_t                                                 tr_tmp_bytes_  = 0;
     bool                                                        dirty_         = false;
-    std::string                                                 name_;
+    std::size_t                                                 used_bytes_    = 0;  // of used_
+    std::size_t peak_bytes_ = 0;  // most memory_used
+    std::string name_;
 };
 
 }  // namespace ml::igpu

@@ -55,6 +55,7 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | `DType` | `F32, F16, I32, I8, U8`; `dtype_size`, `dtype_name` (safetensors names), `dtype_from_name` |
 | `Device` | `Device::cpu()`, `Device::igpu(i)`; `device_name(d)` |
 | `device_memory_used(d)` | Bytes of iGPU memory in use (0 for the CPU) |
+| `device_memory_peak(d)`, `reset_device_memory_peak(d)` | The most `device_memory_used` has been since the start or the reset, as torch's `max_memory_allocated`: what `ML_IGPU_ARENA_MB` must hold |
 | `monotonic_seconds()` | Clock for measuring durations |
 | `Rng(seed)` | xoshiro256**: `next()`, `below(n)`, `uniform()` in [0, 1), `normal()` |
 
