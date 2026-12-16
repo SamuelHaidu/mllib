@@ -17,6 +17,7 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | Data | `Dataset` interface, `ArrayDataset` | File-backed datasets |
 | Training | `Model` with fit / evaluate / predict, callbacks | Early-stopping callback (possible today through `stop_training`) |
 | I/O | safetensors save / load, full state and weights only | - |
+| Serving | `ChatServer`: HTTP with the OpenAI API, streaming, several models | Batched requests, tools, log probabilities |
 | Tooling | Config, run directories, `gradcheck`, profiler (roofline + scope tree), CMake presets | Lint stage not yet run clean |
 
 ## Headers
@@ -38,6 +39,8 @@ Everything that exists today, by header. All names are in namespace `ml`. Status
 | `ml/optim.hpp` | `Adam`, `AdamConfig`, `LrSchedule`, `ConstantLr`, `CosineRestarts`, `StableDecay` |
 | `ml/data.hpp` | `Batch`, `Dataset`, `ArrayDataset` |
 | `ml/callbacks.hpp` | `Logs`, `Callback`, `ProgressBar`, `CsvLogger`, `ModelCheckpoint` |
+| `ml/json.hpp` | `Json`: parse, read, write |
+| `ml/serve.hpp` | `ServedModel`, `ChatServer`, `sample_token`, `BadRequest` |
 | `ml/model.hpp` | `Model`, `CompileOptions`, `FitOptions`, `History`, `gradcheck` |
 | `ml/io.hpp` | `TensorFile`, `save_safetensors`, `load_safetensors` |
 | `ml/config.hpp` | `Config` |

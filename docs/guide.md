@@ -266,6 +266,29 @@ w = state["dense.weight"]
   for initializing another run).
 - Files are written to `path.tmp` and renamed, so a crash never leaves half a checkpoint.
 
+### Serving a trained model
+
+`ml/serve.hpp` puts trained models behind an HTTP API that OpenAI clients understand
+(`/v1/models`, `/v1/chat/completions` with streaming, `/v1/completions`). Write a `ServedModel`:
+
+```cpp
+class MyModel final : public ml::ServedModel {
+    std::string    id() const override { return "my_model"; }  // the "model" of a request
+    ml::ChatResult chat(const ml::ChatRequest& r, const ml::EmitText& emit) override {
+        // tokenize r.messages, then: ml::sample_token(scores, r.temperature, r.top_p, rng),
+        // emit(text of the token) until the end or until emit returns false
+    }
+};
+std::vector<std::unique_ptr<ml::ServedModel>> models;  // any number, chosen by the client
+models.push_back(std::make_unique<MyModel>());
+ml::ChatServer(std::move(models)).listen("127.0.0.1", 8080);  // does not return
+```
+
+`server.add_file("/", "text/html", page)` adds the files of a web page.
+
+Throw `ml::BadRequest` for a question the model cannot take: the client gets status 400 and the
+message. The default temperature is 0 (the most likely token), not 1 as at OpenAI.
+
 ## 6. Writing a new layer
 
 A single-input layer derives from `ml::Layer`. `Dense` is the full pattern

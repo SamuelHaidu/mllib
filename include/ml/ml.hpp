@@ -6,6 +6,7 @@
 #include "ml/config.hpp"
 #include "ml/data.hpp"
 #include "ml/io.hpp"
+#include "ml/json.hpp"
 #include "ml/kernels/cpu.hpp"
 #include "ml/layers.hpp"
 #include "ml/llama.hpp"
@@ -18,4 +19,5 @@
 #include "ml/profile.hpp"
 #include "ml/recurrent.hpp"
 #include "ml/run.hpp"
+#include "ml/serve.hpp"
 #include "ml/tensor.hpp"

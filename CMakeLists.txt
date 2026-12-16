@@ -61,8 +61,10 @@ add_library(ml STATIC
   src/callbacks.cpp
   src/model.cpp
   src/io.cpp
+  src/json.cpp
   src/config.cpp
   src/run.cpp
+  src/serve.cpp
   src/igpu/backend.cpp)
 add_library(ml::ml ALIAS ml)
 target_compile_features(ml PUBLIC cxx_std_20)
@@ -70,7 +72,11 @@ set_target_properties(ml PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE
 target_include_directories(ml
   PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>
   PRIVATE src)
-target_link_libraries(ml PRIVATE $<BUILD_INTERFACE:ml_options>)
+find_package(Threads REQUIRED)  # the server: one thread per connection
+target_link_libraries(ml PRIVATE $<BUILD_INTERFACE:ml_options> Threads::Threads)
+if(WIN32)
+  target_link_libraries(ml PRIVATE ws2_32)
+endif()
 if(ML_SANITIZE)
   target_compile_options(ml PUBLIC -fsanitize=${ML_SANITIZE} -fno-omit-frame-pointer)
   target_link_options(ml PUBLIC -fsanitize=${ML_SANITIZE})
@@ -143,7 +149,7 @@ endif()
 
 if(ML_BUILD_TESTS)
   enable_testing()
-  set(ml_tests test_core test_layers test_model)
+  set(ml_tests test_core test_layers test_model test_serve)
   if(ML_HAVE_IGPU)
     list(APPEND ml_tests test_igpu)
   endif()
