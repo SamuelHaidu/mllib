@@ -1567,10 +1567,12 @@ void attend_one(
     int           t,
     int           window
 ) {
+    const bool        blocks = dh == 16 || dh == 32;
+    const std::size_t lanes  = blocks ? 16 : 32;
     rt().run(
-        "attend_one",
-        static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * 32,
-        32,
+        blocks ? "attend_one16" : "attend_one",
+        static_cast<std::size_t>(B) * static_cast<std::size_t>(H) * lanes,
+        lanes,
         f(q),
         f(kc),
         f(vc),

@@ -1874,6 +1874,31 @@ kernel void cache_write(global float* A, uint x, uint cache, int B, int Tmax, in
     A[cache + ((uint)b * (uint)Tmax + (uint)t) * (uint)d + (uint)e] = A[x + i];
 }
 
+// attend_one for dh = 16 or 32: one thread per (b, h), a key or value is one or two block reads.
+ROW_THREAD kernel void attend_one16(global float* A, uint q, uint kc, uint vc, uint scale, uint o, int B,
+                                    int Tmax, int H, int dh, int t, int window) {
+    const int   grp = get_group_id(0), b = grp / H, h = grp % H, d = H * dh;
+    const int   lo = window > 0 ? max(0, t - window + 1) : 0;
+    const bool  two = dh > 16;
+    const uint  at = (uint)h * (uint)dh, qb = q + (uint)b * (uint)d + at, ob = o + (uint)b * (uint)d + at;
+    const uint  row = (uint)b * (uint)Tmax;
+    const float q0 = LOAD16(qb), q1 = two ? LOAD16(qb + 16) : 0.0f, sc = A[scale + h];
+    float m = -3.4e38f, l = 0.0f, a0 = 0.0f, a1 = 0.0f;
+    for (int j = lo; j <= t; ++j) {
+        const uint  kv = (row + (uint)j) * (uint)d + at;
+        float       part = q0 * LOAD16(kc + kv);
+        if (two) part += q1 * LOAD16(kc + kv + 16);
+        const float sj = sc * sub_group_reduce_add(part);
+        const float mn = fmax(m, sj), c = exp(m - mn), w = exp(sj - mn);
+        a0 = a0 * c + w * LOAD16(vc + kv);
+        if (two) a1 = a1 * c + w * LOAD16(vc + kv + 16);
+        l = l * c + w;
+        m = mn;
+    }
+    store_lanes(A, ob, a0 / l, 16);
+    if (two) store_lanes(A, ob + 16, a1 / l, 16);
+}
+
 // One 32-lane work-group per (row b, head h). Online softmax over the keys; each lane holds up
 // to 2 entries of the head (dh <= 64). Scores: sub-group reduction of the lane products.
 kernel void attend_one(global float* A, uint q, uint kc, uint vc, uint scale, uint o, int B,

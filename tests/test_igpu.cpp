@@ -487,6 +487,19 @@ void ops_match() {
             return 0.0;
         }
     );
+    for (const int dh : {12, 16, 32, 48}) {  // 16 and 32 have a kernel of their own
+        const int d = 2 * dh;
+        same(
+            "attend_one",
+            {rnd({3, 1, d}, 165), rnd({3, 9, d}, 166), rnd({3, 9, d}, 167), rnd({2}, 168)},
+            {{3, 1, d}, {3, 1, d}},
+            [](auto& in, auto& out) {
+                o::attend_one(in[0], in[1], in[2], in[3], out[0], 8, 0);
+                o::attend_one(in[0], in[1], in[2], in[3], out[1], 7, 5);
+                return 0.0;
+            }
+        );
+    }
     same(
         "scale_rows + row_dots",
         {rnd({9, 13}, 151), rnd({9}, 152), rnd({9, 13}, 153)},
