@@ -43,9 +43,11 @@ void LlamaBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     Tensor       k  = ctx.ws->take(s);
     ops::rope_fwd(qp, q, o_.heads, o_.rope_theta);
     ops::rope_fwd(kp, k, o_.heads, o_.rope_theta);
-    Tensor probs = ctx.ws->take(ops::attention_probs_shape(s, o_.heads, o_.window));
+    const int window =
+        o_.window >= s[1] ? 0 : o_.window;  // covers everything: full attention is faster
+    Tensor probs = ctx.ws->take(ops::attention_probs_shape(s, o_.heads, window));
     Tensor att   = ctx.ws->take(s);
-    ops::attention_fwd(q, k, v, scale_->value, att, probs, o_.window);
+    ops::attention_fwd(q, k, v, scale_->value, att, probs, window);
     const Tensor m = (*o_proj_)(att, ctx);
     if (ffn_ == nullptr) {
         ops::copy(m, y);
@@ -116,7 +118,17 @@ void LlamaBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     Tensor dq = ctx.ws->take(s), dk = ctx.ws->take(s), dv = ctx.ws->take(s);
     // scale is frozen; its gradient is still kept (the optimizer skips it)
     ops::attention_bwd(
-        qr_, kr_, vv_, scale_->value, probs_, datt, dq, dk, dv, scale_->grad, o_.window
+        qr_,
+        kr_,
+        vv_,
+        scale_->value,
+        probs_,
+        datt,
+        dq,
+        dk,
+        dv,
+        scale_->grad,
+        o_.window >= s[1] ? 0 : o_.window
     );
     Tensor dqp = ctx.ws->take(s), dkp = ctx.ws->take(s);
     ops::rope_bwd(dq, dqp, o_.heads, o_.rope_theta);
