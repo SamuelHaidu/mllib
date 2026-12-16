@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "check.hpp"
@@ -189,6 +190,24 @@ void ops_match() {
             [rope](auto& in, auto& out) {
                 o::sincos_fwd(in[0], in[1], in[2], out[0], 2, rope, 100.0F);
                 o::sincos_bwd(in[0], in[1], in[2], out[0], in[3], out[1], out[2], in[4], 2);
+                return 0.0;
+            }
+        );
+    }
+    for (const int P : {8, 4, 2}) {  // the one-lane-per-pair kernels; 3 x 7 rows leave a tail
+        const int  groups = 128 / (2 * P) > 8 ? 8 : 128 / (2 * P), width = groups * 2 * P;
+        const auto name = "sincos fwd + bwd, " + std::to_string(P) + " pairs (rope)";
+        same(
+            name.c_str(),
+            {rnd({3, 7, width}, 84),
+             rnd({3, 7, groups}, 85, 0.5F, 6),
+             rnd({groups}, 86, 0.5F, 1.5F),
+             rnd({3, 7, width}, 87),
+             rnd({groups}, 88)},
+            {{3, 7, width}, {3, 7, width}, {3, 7, groups}},
+            [groups](auto& in, auto& out) {
+                o::sincos_fwd(in[0], in[1], in[2], out[0], groups, true, 100.0F);
+                o::sincos_bwd(in[0], in[1], in[2], out[0], in[3], out[1], out[2], in[4], groups);
                 return 0.0;
             }
         );

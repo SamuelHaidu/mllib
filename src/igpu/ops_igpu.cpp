@@ -236,6 +236,19 @@ void softplus_bwd(const Tensor& u, const Tensor& dy, Tensor& du) {
     done();
 }
 
+// SinCos with P a power of two <= 16: one lane per pair (sincos_*_small), instead of 32 lanes per
+// (row, group) of which only P work.
+namespace {
+bool small_pairs(int P) {
+    return P > 1 && P <= 16 && (P & (P - 1)) == 0;
+}
+std::size_t small_pairs_global(int m, int groups, int P) {
+    const auto lanes = static_cast<std::size_t>(m) * static_cast<std::size_t>(groups)
+                       * static_cast<std::size_t>(P);
+    return (lanes + 63) / 64 * 64;
+}
+}  // namespace
+
 void sincos_fwd(
     const Tensor& z,
     const Tensor& t,
@@ -247,6 +260,24 @@ void sincos_fwd(
     float         theta
 ) {
     const int m = n32(z.shape().outer());
+    if (small_pairs(P)) {
+        rt().run(
+            "sincos_fwd_small",
+            small_pairs_global(m, groups, P),
+            64,
+            f(z),
+            f(t),
+            f(kappa),
+            f(y),
+            m,
+            groups,
+            P,
+            seq,
+            theta
+        );
+        done();
+        return;
+    }
     rt().run(
         "sincos_fwd",
         static_cast<std::size_t>(m) * static_cast<std::size_t>(groups) * 32,
@@ -276,12 +307,14 @@ void sincos_bwd(
     int           groups,
     int           P
 ) {
-    const int m  = n32(z.shape().outer());
-    Tensor    dk = Tensor::empty({m, groups}, DType::F32, Device::igpu());
+    const int  m     = n32(z.shape().outer());
+    Tensor     dk    = Tensor::empty({m, groups}, DType::F32, Device::igpu());
+    const bool small = small_pairs(P);
     rt().run(
-        "sincos_bwd",
-        static_cast<std::size_t>(m) * static_cast<std::size_t>(groups) * 32,
-        32,
+        small ? "sincos_bwd_small" : "sincos_bwd",
+        small ? small_pairs_global(m, groups, P)
+              : static_cast<std::size_t>(m) * static_cast<std::size_t>(groups) * 32,
+        small ? 64 : 32,
         f(z),
         f(t),
         f(kappa),

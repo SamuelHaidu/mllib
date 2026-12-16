@@ -291,6 +291,72 @@ kernel void sincos_bwd(global float* A, uint z, uint t, uint kappa, uint y, uint
     }
 }
 
+// SinCos with few pairs (P a power of two <= 16, e.g. 8 for heads of 16): one lane per pair, the
+// P lanes of a (row, group) are consecutive in a 16-lane subgroup and reduce with xor shuffles
+// (offsets P/2 .. 1: the same additions as wg_sum32 without its zeros). Lanes past the last
+// (row, group) are whole segments: they compute on row 0 and store nothing.
+// Launch with global = m * groups * P rounded up to 64, local = 64.
+inline float seg_sum(float v, int P) {
+    for (int w = P / 2; w > 0; w >>= 1) v += intel_sub_group_shuffle_xor(v, (uint)w);
+    return v;
+}
+inline float seg_max(float v, int P) {
+    for (int w = P / 2; w > 0; w >>= 1) v = fmax(v, intel_sub_group_shuffle_xor(v, (uint)w));
+    return v;
+}
+
+__attribute__((intel_reqd_sub_group_size(16)))
+kernel void sincos_fwd_small(global float* A, uint z, uint t, uint kappa, uint y, int m, int groups,
+                             int P, int seq, float theta) {
+    const int  e = get_global_id(0), i = e % P;
+    const bool on = e / P < m * groups;
+    const int  rg = on ? e / P : 0, r = rg / groups, g = rg % groups;
+    const int  width = groups * 2 * P;
+    const uint za = z + r * width + g * 2 * P, zr = za + P;
+    const uint ys = y + r * width + g * 2 * P, yc = ys + P;
+    const float tg  = A[t + r * groups + g];
+    const float pos = seq > 0 ? (float)(r % seq) : 0.0f;
+    const float mx  = seg_max(tg * A[zr + i], P);
+    const float inv = 1.0f / seg_sum(exp(tg * A[zr + i] - mx), P);
+    const float kp  = A[kappa + g] * M_PI_F;
+    const float rad = sqrt(exp(tg * A[zr + i] - mx) * inv);
+    float       th  = kp * A[za + i];
+    if (seq > 0) th += pos * pow(theta, -(float)i / (float)P);
+    float       c;
+    const float s = sincos(th, &c);
+    if (on) {
+        A[ys + i] = rad * s;
+        A[yc + i] = rad * c;
+    }
+}
+
+__attribute__((intel_reqd_sub_group_size(16)))
+kernel void sincos_bwd_small(global float* A, uint z, uint t, uint kappa, uint y, uint dy, uint dz,
+                             uint dt, uint dk, int m, int groups, int P) {
+    const int  e = get_global_id(0), i = e % P;
+    const bool on = e / P < m * groups;
+    const int  rg = on ? e / P : 0, r = rg / groups, g = rg % groups;
+    const uint o  = r * groups * 2 * P + g * 2 * P;
+    const float tg = A[t + r * groups + g];
+    const float kp = A[kappa + g] * M_PI_F;
+    const float ys = A[y + o + i], yc = A[y + o + P + i];
+    const float dys = A[dy + o + i], dyc = A[dy + o + P + i];
+    const float dth = dys * yc - dyc * ys;
+    const float gs  = seg_sum(0.5f * (dys * ys + dyc * yc), P);
+    const float k   = seg_sum(M_PI_F * A[z + o + i] * dth, P);
+    const float p   = ys * ys + yc * yc;
+    const float ds  = 0.5f * (dys * ys + dyc * yc) - p * gs;
+    const float dtg = seg_sum(A[z + o + P + i] * ds, P);
+    if (on) {
+        A[dz + o + i]     = kp * dth;
+        A[dz + o + P + i] = tg * ds;
+        if (i == 0) {
+            A[dt + r * groups + g] = dtg;
+            A[dk + r * groups + g] = k;
+        }
+    }
+}
+
 // Every row to unit L2 norm: one 32-lane work-group per row, lanes stride over the columns.
 // Launch with global = m * 32, local = 32.
 kernel void normalize_fwd(global float* A, uint x, uint y, uint inv, int m, int n) {
