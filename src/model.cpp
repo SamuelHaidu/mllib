@@ -88,23 +88,25 @@ Batch to_device(const Batch& b, Workspace& ws, Device d) {
 }  // namespace
 
 Logs Model::train_on_batch(const Batch& b) {
+    Logs        logs = accumulate_on_batch(b);
+    const float lr   = opt_->lr();
+    logs.set("lr", lr);
+    logs.set("grad_norm", apply_gradients());
+    return logs;
+}
+
+Logs Model::accumulate_on_batch(const Batch& b) {
     ML_CHECK(compiled_ && opt_, name_ + ": compile() with an optimizer before training");
     ws_.reset();
-    Context     ctx{&ws_, true};
-    const float lr = opt_->lr();
-    Logs        logs;
-    {
-        ML_PROF_SCOPE("train_step");
-        logs = train_step(to_device(b, ws_, device_), ctx);
-    }
-    float norm = 0;
-    {
-        ML_PROF_SCOPE("optimizer");
-        norm = opt_->step();  // clips, steps, zeroes grads
-    }
-    logs.set("lr", lr);
-    logs.set("grad_norm", norm);
-    return logs;
+    Context ctx{&ws_, true};
+    ML_PROF_SCOPE("train_step");
+    return train_step(to_device(b, ws_, device_), ctx);
+}
+
+float Model::apply_gradients() {
+    ML_CHECK(compiled_ && opt_, name_ + ": compile() with an optimizer before training");
+    ML_PROF_SCOPE("optimizer");
+    return opt_->step();  // clips, steps, zeroes grads
 }
 
 Logs Model::test_on_batch(const Batch& b) {

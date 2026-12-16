@@ -144,6 +144,35 @@ void test_resume_exact() {
     std::filesystem::remove(path);
 }
 
+// Two halves accumulated = the whole batch (the loss is a mean: each half counts half).
+void test_accumulate() {
+    const Data d = make(64, 4);
+    LogReg     a(4), b(4);
+    for (LogReg* m : {&a, &b}) {
+        m->compile({.optimizer = std::make_shared<ml::Adam>(0.01F), .seed = 5});
+    }
+    const auto rows = [&](int from, int to) {
+        ml::Batch x;
+        x.set("x", d.x.slice_rows(from, to));
+        x.set("y", d.y.slice_rows(from, to));
+        return x;
+    };
+    a.accumulate_on_batch(rows(0, 64));
+    b.accumulate_on_batch(rows(0, 32));
+    b.accumulate_on_batch(rows(32, 64));
+    const auto pa = a.parameters(), pb = b.parameters();
+    for (std::size_t i = 0; i < pa.size(); ++i) {
+        for (std::int64_t k = 0; k < pa[i]->grad.numel(); ++k) {
+            CHECK_NEAR(pa[i]->grad.f32()[k], pb[i]->grad.f32()[k] / 2, 1e-6);
+        }
+    }
+    CHECK(a.step() == 0);
+    CHECK(a.apply_gradients() > 0 && a.step() == 1);
+    for (const ml::Parameter* p : pa) {
+        CHECK(ml::ops::sum_squares(p->grad) == 0);
+    }
+}
+
 // weighted_xent with equal weights is softmax_xent; with others, its gradient is that of the sum.
 void test_weighted_xent() {
     constexpr int R = 4, V = 7;
@@ -192,6 +221,7 @@ int main() {
     test_learns();
     test_safetensors_roundtrip();
     test_resume_exact();
+    test_accumulate();
     test_weighted_xent();
     TEST_MAIN_END();
 }

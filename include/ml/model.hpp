@@ -49,10 +49,17 @@ public:
     virtual Batch predict_step(const Batch& b, Context& ctx);    // forward only
 
     // ---- provided ----
-    void    compile(CompileOptions o);
-    Logs    train_on_batch(const Batch& b);  // reset workspace, train_step, Adam step
-    Logs    test_on_batch(const Batch& b);
-    Batch   predict_on_batch(const Batch& b);  // outputs live in the workspace until next call
+    void compile(CompileOptions o);
+    Logs train_on_batch(const Batch& b);  // reset workspace, train_step, Adam step
+    // The same in two parts, for a step over several batches: accumulate_on_batch adds the
+    // gradients of one batch, apply_gradients does one optimizer step (returns the gradient norm).
+    Logs  accumulate_on_batch(const Batch& b);
+    float apply_gradients();
+    Logs  test_on_batch(const Batch& b);
+    Batch predict_on_batch(const Batch& b);  // outputs live in the workspace until next call
+    // Gives back the memory of the last test or predict step, for another model; the next step
+    // takes it again. After training the layers still hold what their backward needed.
+    void    release_memory() { ws_ = Workspace(device_); }
     History fit(Dataset& train, FitOptions o = {});
     Logs    evaluate(Dataset& data, std::int64_t steps = 0);
 
