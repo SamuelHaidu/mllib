@@ -42,7 +42,9 @@ void Dense::forward(const Tensor& x, Tensor& y, Context& ctx) {
 void Dense::backward(const Tensor& dy, Tensor& dx, Context& /*ctx*/) {
     ML_PROF_SCOPE(path().c_str(), "backward");
     ML_CHECK(x_.defined(), "Dense::backward without a training forward");
-    ops::gemm(x_, dy, w_->grad, /*ta=*/true, /*tb=*/false, /*acc=*/true);  // dW += x^T dy
+    if (w_->trainable) {  // a frozen weight needs no gradient
+        ops::gemm(x_, dy, w_->grad, /*ta=*/true, /*tb=*/false, /*acc=*/true);  // dW += x^T dy
+    }
     if (b_ != nullptr && !caller_bias_) {
         ops::col_sums(dy, b_->grad);  // db += sum_rows dy
     }
