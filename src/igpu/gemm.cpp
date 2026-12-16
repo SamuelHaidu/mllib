@@ -266,6 +266,42 @@ void Runtime::gemmt(Off a, int lda, Off b, int ldb, Off c, int ldc, int m, int k
     if (k == 0 || n == 0) {
         return;
     }
+    if (n < 32 && m >= 4096 && k * n <= 4096) {
+        // Few output columns, many rows (temperature weights of long batches): blocks of rows
+        // make partial products of every output, then a reduce adds them in order. Each block
+        // reads its rows once; one work-group per output would read whole columns k * n times.
+        constexpr int     kRows  = 64;
+        const int         blocks = (m + kRows - 1) / kRows;
+        const std::size_t bytes =
+            static_cast<std::size_t>(blocks) * static_cast<std::size_t>(k * n) * 4;
+        // per call, not kept: a buffer kept for good would split the free arena. Releasing it
+        // right after the launches is safe (in-order queue).
+        const Off part = allocate(bytes);
+        run("gemmt_rows",
+            static_cast<std::size_t>(blocks) * 256,
+            256,
+            a / 4,
+            lda,
+            b / 4,
+            ldb,
+            part / 4,
+            m,
+            k,
+            n,
+            kRows);
+        run("gemmt_rows_sum",
+            (static_cast<std::size_t>(k * n) + 63) / 64 * 64,
+            64,
+            part / 4,
+            c / 4,
+            ldc,
+            k,
+            n,
+            blocks,
+            acc ? 1 : 0);
+        release(part);
+        return;
+    }
     if (n < 32 && m >= 256) {
         // Few output columns (e.g. temperature weights): one work-group per output reduces over
         // the shared rows, instead of one work-item looping over them.

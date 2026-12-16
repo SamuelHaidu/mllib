@@ -138,6 +138,31 @@ kernel void gemmt_small(global float* A, uint a, int lda, uint b, int ldb, uint 
     if (l == 0) A[c + i * ldc + j] = acc ? A[c + i * ldc + j] + s : s;
 }
 
+// Partial C = A^T B over blocks of `rows` rows, every output of the block: part[blk, k * n].
+// A [m, k] (lda), B [m, n] (ldb). global = blocks * 256, local = 256; lane l makes outputs
+// l, l + 256, ... (output o = i * n + j). For small n and many rows.
+kernel void gemmt_rows(global float* A, uint a, int lda, uint b, int ldb, uint part, int m, int k,
+                       int n, int rows) {
+    const int blk = get_group_id(0), l = get_local_id(0), kn = k * n;
+    const int r0 = blk * rows, r1 = min(m, r0 + rows);
+    for (int o = l; o < kn; o += 256) {
+        const int i = o / n, j = o % n;
+        float     s = 0.0f;
+        for (int r = r0; r < r1; ++r) s = mad(A[a + r * lda + i], A[b + r * ldb + j], s);
+        A[part + blk * kn + o] = s;
+    }
+}
+
+// C[i, j] (+)= the sum of the blocks' partials, in block order. global >= k * n.
+kernel void gemmt_rows_sum(global float* A, uint part, uint c, int ldc, int k, int n, int blocks, int acc) {
+    const int o = get_global_id(0), kn = k * n;
+    if (o >= kn) return;
+    float s = 0.0f;
+    for (int blk = 0; blk < blocks; ++blk) s += A[part + blk * kn + o];
+    const uint at = c + (o / n) * ldc + o % n;
+    A[at] = acc ? A[at] + s : s;
+}
+
 kernel void col_dots(global float* A, uint a, uint b, uint out, int m, int n) {
     local float red[256];
     const int   j = get_group_id(0), l = get_local_id(0);

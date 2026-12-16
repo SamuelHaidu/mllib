@@ -94,7 +94,16 @@ void ops_match() {
     namespace o = ml::ops;
     // GEMM: assembly-aligned shapes (m%16, n%32, k%16) and odd shapes, every transpose.
     for (const auto& [m, n, k] : std::vector<std::array<int, 3>>{
-             {64, 96, 48}, {13, 7, 5}, {256, 128, 64}, {70, 100, 53}, {1030, 1060, 900}
+             {64, 96, 48},
+             {13, 7, 5},
+             {256, 128, 64},
+             {70, 100, 53},
+             {1030, 1060, 900},
+             // few columns or a short sum (temperature weights) with many rows
+             {128, 8, 6000},
+             {50, 3, 4500},
+             {6000, 8, 128},
+             {6000, 128, 8}
          }) {
         for (int t = 0; t < 4; ++t) {
             const bool ta = (t & 1) != 0, tb = (t & 2) != 0;
