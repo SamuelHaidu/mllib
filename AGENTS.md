@@ -1,5 +1,19 @@
 # Agent notes (mllib)
 
+## What we are researching
+A small language model with an embedded calculator.
+
+- **Main idea:** pretrain a feed-forward network (FFN) that can do something, then glue it into a
+  bigger model, which gains that capability.
+- **Current example:** a calculator pretrained to calculate given the steps
+  (`experiments/row_arith`), glued in as an expert of the second of two layers
+  (`experiments/word_model`).
+- **Main goal:** the model plans the steps and then calculates them, all by itself.
+- The model does the arithmetic, never the code around it. Servers, demos and evaluations show
+  exactly what the model generates. If it calculates wrong, show that: it is the result.
+
+## Library
+
 Generic C++20 training library (static, target `ml::ml`). Experiments live in their own
 repositories and vendor this one: no experiment code, datasets or run directories here.
 
