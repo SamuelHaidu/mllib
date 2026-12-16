@@ -1856,20 +1856,23 @@ float token_accuracy(const Tensor& logits, const Tensor& target, const Tensor& m
 float sequence_accuracy(
     const Tensor& logits, const Tensor& target, const Tensor& mask, int B, int T, int V
 ) {
-    Tensor part = temp(2 * std::int64_t{B});
+    // every row in parallel (token_acc), then each sequence over its rows
+    const int m    = B * T;
+    Tensor    rows = temp(2 * std::int64_t{m});
     rt().run(
-        "seq_acc",
-        g(B),
+        "token_acc",
+        g(m),
         kLocal,
         f(logits),
         f(target),
         mask_off(mask),
         mask.defined() ? 1 : 0,
-        f(part),
-        B,
-        T,
+        f(rows),
+        m,
         V
     );
+    Tensor part = temp(2 * std::int64_t{B});
+    rt().run("seq_acc", g(B), kLocal, f(rows), f(part), B, T);
     const auto [hit, count] = sum_pairs(part, B);
     return count > 0 ? static_cast<float>(hit / count) : 0.0F;
 }

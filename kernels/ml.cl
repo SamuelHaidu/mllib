@@ -1309,19 +1309,17 @@ kernel void token_acc(global float* A, uint logits, uint target, uint mask, int 
     A[part + 2 * r + 1] = 1.0f;
 }
 
-kernel void seq_acc(global float* A, uint logits, uint target, uint mask, int has_mask, uint part, int B,
-                    int T, int V) {
+// A sequence is right when every scored token is: the (hit, valid) pairs of token_acc, per row
+// in `rows`, reduced over each sequence's T rows.
+kernel void seq_acc(global float* A, uint rows, uint part, int B, int T) {
     const int b = get_global_id(0);
     if (b >= B) return;
     int any = 0, ok = 1;
     for (int t = 0; t < T; ++t) {
-        const int r = b * T + t;
-        if (has_mask && A[mask + r] == 0.0f) continue;
+        const uint r = rows + 2 * (b * T + t);
+        if (A[r + 1] == 0.0f) continue;
         any = 1;
-        const uint x = logits + r * V;
-        int best = 0;
-        for (int j = 1; j < V; ++j) best = A[x + j] > A[x + best] ? j : best;
-        ok = ok && best == I(A)[target + r];
+        ok  = ok && A[r] != 0.0f;
     }
     A[part + 2 * b]     = any && ok ? 1.0f : 0.0f;
     A[part + 2 * b + 1] = any ? 1.0f : 0.0f;
