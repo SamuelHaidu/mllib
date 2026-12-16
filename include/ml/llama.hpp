@@ -31,6 +31,7 @@ public:
     // whole prefix.
     void begin_decode(int B, int Tmax, Device dev);
     void step(const Tensor& x, Tensor& y, int t, Context& ctx);
+    void end_decode() { kc_ = vc_ = {}; }  // frees the cache
 
 private:
     int               d_, dh_;
