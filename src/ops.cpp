@@ -1271,6 +1271,37 @@ float softmax_xent(
     ));
 }
 
+void weighted_xent(
+    const Tensor& logits, const Tensor& target, const Tensor& weight, Tensor& nll, Tensor& dlogits
+) {
+    supported(logits, "weighted_xent");
+    ML_CHECK(target.dtype() == DType::I32, "weighted_xent: target must be I32");
+    const std::int64_t m = logits.shape().outer();
+    const int          V = as_int(logits.shape().inner());
+    ML_CHECK(target.numel() == m, "weighted_xent: target " + target.shape().str());
+    ML_CHECK(nll.numel() == m, "weighted_xent: nll " + nll.shape().str());
+    const bool grad = dlogits.defined();
+    if (grad) {
+        same_shape(logits, dlogits, "weighted_xent");
+        ML_CHECK(weight.defined() && weight.numel() == m, "weighted_xent: one weight per row");
+    }
+    for (std::int64_t i = 0; i < m && !on_igpu(target); ++i) {
+        ML_CHECK(target.i32()[i] >= 0 && target.i32()[i] < V, "weighted_xent: target out of range");
+    }
+    const double n = dbl(logits.numel());
+    ML_PROF_KERNEL("weighted_xent", n * (kX + 4), kF * ((grad ? 2.0 : 1.0) * n + 2.0 * dbl(m)));
+    ML_IGPU(logits, igpu::weighted_xent(logits, target, weight, nll, dlogits, as_int(m), V));
+    cpu::weighted_xent(
+        logits.f32(),
+        target.i32(),
+        grad ? weight.f32() : nullptr,
+        nll.f32(),
+        grad ? dlogits.f32() : nullptr,
+        m,
+        V
+    );
+}
+
 float token_accuracy(const Tensor& logits, const Tensor& target, const Tensor& mask) {
     supported(logits, "token_accuracy");
     const std::int64_t m = logits.shape().outer();

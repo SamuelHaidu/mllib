@@ -386,7 +386,8 @@ SinCos radii, the context length for attention `tau` (`AttentionOptions::context
 for the readout. No warmup, decay or weight decay: Riemannian Adam on the sphere replaces them.
 
 Losses for sequences: `ops::softmax_xent(logits, target_i32, mask, dlogits)` and
-`ops::token_accuracy`. Sequence tensors are `[B, T, d]`; every row-wise op sees them as
+`ops::token_accuracy`; `ops::weighted_xent(logits, target_i32, weight, nll, dlogits)` for policy
+gradients, where every token has a weight of its own. Sequence tensors are `[B, T, d]`; every row-wise op sees them as
 `[B * T, d]` (the last dim is the feature dim).
 
 ## 9. Profiler

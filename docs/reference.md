@@ -109,6 +109,7 @@ Raw pointers, row-major, no checks. `acc` = add into the output.
 | `lru_fwd` / `lru_bwd` | Real diagonal LRU `h_t = lambda h_{t-1} + sqrt(1 - lambda^2) x_t`, `lambda = exp(-exp(nu))` per channel, initial state `[B, d]`, returns the last state |
 | `embedding_fwd` / `embedding_bwd` | Row gather / scatter-add |
 | `softmax_xent`, `token_accuracy` | Masked cross-entropy over integer targets |
+| `weighted_xent` | Cross-entropy with a weight of any sign per row, and `-log p` of every row: the loss of policy gradients |
 
 ## ops.hpp (`ml::ops`)
 

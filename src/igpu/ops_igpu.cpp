@@ -1775,6 +1775,31 @@ float softmax_xent(
     return count > 0 ? static_cast<float>(sum / count) : 0.0F;
 }
 
+void weighted_xent(
+    const Tensor& logits,
+    const Tensor& target,
+    const Tensor& weight,
+    Tensor&       nll,
+    Tensor&       dl,
+    int           m,
+    int           V
+) {
+    const bool grad = dl.defined();
+    rt().run(
+        "wxent",
+        g(std::int64_t{m} * 16),
+        16,
+        f(logits),
+        f(target),
+        grad ? f(weight) : 0U,
+        f(nll),
+        grad ? f(dl) : 0U,
+        grad ? 1 : 0,
+        V
+    );
+    done();
+}
+
 float token_accuracy(const Tensor& logits, const Tensor& target, const Tensor& mask, int m, int V) {
     Tensor part = temp(2 * std::int64_t{m});
     rt().run(

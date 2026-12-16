@@ -560,6 +560,27 @@ void ops_match() {
         }
     );
     same(
+        "softmax_xent, the gradient over the logits",
+        {rnd({3, 5, 40}, 33, -3, 3), ids({3, 5}, 40, 34), mask({3, 5}, 35)},
+        {{3, 5, 40}},
+        [](auto& in, auto& out) {
+            o::copy(in[0], out[0]);
+            return o::softmax_xent(out[0], in[1], in[2], out[0], 0.7F);
+        }
+    );
+    same(
+        "weighted_xent",
+        {rnd({3, 5, 40}, 33, -3, 3), ids({3, 5}, 40, 34), rnd({3, 5}, 35, -2, 2)},
+        {{3, 5, 40}, {3, 5}, {3, 5}},
+        [](auto& in, auto& out) {
+            Tensor none;
+            o::weighted_xent(in[0], in[1], in[2], out[2], none);
+            o::copy(in[0], out[0]);
+            o::weighted_xent(out[0], in[1], in[2], out[1], out[0]);
+            return 0.0;
+        }
+    );
+    same(
         "bce + binary_accuracy",
         {rnd({40}, 36, 0.01F, 0.99F), mask({40}, 37), mask({40}, 38)},
         {{40}},

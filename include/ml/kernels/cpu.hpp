@@ -306,6 +306,17 @@ double softmax_xent(
     int                 V,
     float               weight
 );
+// nll[r] = -log softmax(logits[r])[target[r]]; dlogits[r] = weight[r] * d nll[r] / d logits[r].
+// dlogits (and then weight) may be null.
+void weighted_xent(
+    const float*        logits,
+    const std::int32_t* target,
+    const float*        weight,
+    float*              nll,
+    float*              dlogits,
+    std::int64_t        m,
+    int                 V
+);
 double token_accuracy(
     const float* logits, const std::int32_t* target, const float* mask, std::int64_t m, int V
 );

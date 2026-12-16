@@ -1132,13 +1132,14 @@ double softmax_xent(
         for (int j = 0; j < V; ++j) {
             mx = std::max(mx, x[j]);
         }
-        float sum = 0;
+        const std::int32_t t     = target[r];
+        const float        right = x[t];  // before the loop: dlogits may be the logits themselves
+        float              sum   = 0;
         for (int j = 0; j < V; ++j) {
             dx[j] = std::exp(x[j] - mx);
             sum += dx[j];
         }
-        const std::int32_t t = target[r];
-        loss += static_cast<double>(std::log(sum) + mx - x[t]);
+        loss += static_cast<double>(std::log(sum) + mx - right);
         const float inv = scale / sum;
         for (int j = 0; j < V; ++j) {
             dx[j] *= inv;
@@ -1146,6 +1147,36 @@ double softmax_xent(
         dx[t] -= scale;
     }
     return count > 0 ? loss / count : 0.0;
+}
+
+void weighted_xent(
+    const float*        logits,
+    const std::int32_t* target,
+    const float*        weight,
+    float*              nll,
+    float*              dlogits,
+    std::int64_t        m,
+    int                 V
+) {
+    for (std::int64_t r = 0; r < m; ++r) {
+        const float* x     = logits + z(r) * z(V);
+        const float  mx    = *std::max_element(x, x + V);
+        const auto   t     = static_cast<std::size_t>(target[r]);
+        const float  right = x[t];  // before the gradient: dlogits may be the logits themselves
+        float        sum   = 0;
+        for (int j = 0; j < V; ++j) {
+            sum += std::exp(x[j] - mx);
+        }
+        nll[r] = std::log(sum) + mx - right;
+        if (dlogits != nullptr) {
+            float*      dx = dlogits + z(r) * z(V);
+            const float k  = weight[r] / sum;
+            for (int j = 0; j < V; ++j) {
+                dx[j] = k * std::exp(x[j] - mx);
+            }
+            dx[t] -= weight[r];
+        }
+    }
 }
 
 double sequence_accuracy(

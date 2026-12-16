@@ -284,6 +284,15 @@ float softmax_xent(
     int           V,
     float         weight
 );
+void weighted_xent(
+    const Tensor& logits,
+    const Tensor& target,
+    const Tensor& weight,
+    Tensor&       nll,
+    Tensor&       dl,
+    int           m,
+    int           V
+);
 float token_accuracy(const Tensor& logits, const Tensor& target, const Tensor& mask, int m, int V);
 float sequence_accuracy(
     const Tensor& logits, const Tensor& target, const Tensor& mask, int B, int T, int V

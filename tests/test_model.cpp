@@ -1,6 +1,7 @@
 // Model end to end: logistic regression learns, checkpoints round-trip bit-identically, and
 // a resumed run matches an uninterrupted one exactly.
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 
@@ -143,11 +144,54 @@ void test_resume_exact() {
     std::filesystem::remove(path);
 }
 
+// weighted_xent with equal weights is softmax_xent; with others, its gradient is that of the sum.
+void test_weighted_xent() {
+    constexpr int R = 4, V = 7;
+    ml::Rng       rng(3);
+    ml::Tensor    x = ml::Tensor::empty({R, V}), t = ml::Tensor::empty({R}, ml::DType::I32),
+               w = ml::Tensor::empty({R}), nll = ml::Tensor::empty({R}),
+               dx = ml::Tensor::empty({R, V}), dy = ml::Tensor::empty({R, V}), none;
+    for (int i = 0; i < R * V; ++i) {
+        x.f32()[i] = static_cast<float>(rng.normal());
+    }
+    for (int r = 0; r < R; ++r) {
+        t.i32()[r] = (3 * r + 1) % V;
+        w.f32()[r] = 1.0F / R;
+    }
+    const float loss = ml::ops::softmax_xent(x, t, {}, dx);
+    ml::ops::weighted_xent(x, t, w, nll, dy);
+    CHECK_NEAR(loss, (nll.f32()[0] + nll.f32()[1] + nll.f32()[2] + nll.f32()[3]) / R, 1e-6);
+    for (int i = 0; i < R * V; ++i) {
+        CHECK_NEAR(dx.f32()[i], dy.f32()[i], 1e-6);
+    }
+    const float ws[R] = {1.5F, -0.7F, 0.0F, 2.0F};
+    std::copy_n(ws, R, w.f32());
+    ml::ops::weighted_xent(x, t, w, nll, dy);
+    const auto sum = [&] {
+        ml::ops::weighted_xent(x, t, {}, nll, none);
+        double s = 0;
+        for (int r = 0; r < R; ++r) {
+            s += static_cast<double>(ws[r]) * nll.f32()[r];
+        }
+        return s;
+    };
+    for (int i = 0; i < R * V; ++i) {
+        const float old = x.f32()[i], h = 1e-2F;
+        x.f32()[i]        = old + h;
+        const double up   = sum();
+        x.f32()[i]        = old - h;
+        const double down = sum();
+        x.f32()[i]        = old;
+        CHECK_NEAR(dy.f32()[i], (up - down) / (2 * h), 2e-4);
+    }
+}
+
 }  // namespace
 
 int main() {
     test_learns();
     test_safetensors_roundtrip();
     test_resume_exact();
+    test_weighted_xent();
     TEST_MAIN_END();
 }

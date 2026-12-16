@@ -337,6 +337,12 @@ float softmax_xent(
     Tensor&       dlogits,
     float         weight = 1.0F
 );
+// Cross-entropy with a weight per row, for policy gradients. nll [...] = -log p(target) of every
+// row. dlogits (may be the logits themselves; undefined = only nll) = the gradient of sum(weight *
+// nll): weights are used as they are, of any sign, 0 = no gradient.
+void weighted_xent(
+    const Tensor& logits, const Tensor& target, const Tensor& weight, Tensor& nll, Tensor& dlogits
+);
 float token_accuracy(const Tensor& logits, const Tensor& target, const Tensor& mask = {});
 // logits [B, T, V]: share of sequences whose every masked token is predicted (exact match).
 // With teacher forcing this equals greedy decoding producing the whole masked answer.

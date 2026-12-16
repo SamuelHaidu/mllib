@@ -1204,10 +1204,37 @@ ROW_THREAD kernel void xent(global float* A, uint logits, uint target, uint mask
     sum = sub_group_reduce_add(sum * exp(mx - top));
     const float scale = has_mask ? weight / A[count] : weight, k = scale / sum;
     const int   t = I(A)[target + r];
+    const float right = A[x + t];  // before the loop: dl may be the same memory as logits
     for (int j = 0; j < V; j += 16)
         store_lanes(A, g + j, k * exp(LOAD16(x + j) - top) - (j + l == t ? scale : 0.0f), V - j);
-    if (l == 0) A[part + 2 * r] = log(sum) + top - A[x + t];
+    if (l == 0) A[part + 2 * r] = log(sum) + top - right;
     if (l == 1) A[part + 2 * r + 1] = 1.0f;
+}
+
+// Cross-entropy with a weight per row: nll[r] = -log p(target), dl = weight[r] (p - onehot).
+ROW_THREAD kernel void wxent(global float* A, uint logits, uint target, uint weight, uint nll, uint dl,
+                             int grad, int V) {
+    const int  r = get_group_id(0), l = get_sub_group_local_id();
+    const uint x = logits + r * V, g = dl + r * V;
+    float mx = -3.4e38f, sum = 0.0f;  // as in xent
+    for (int j = 0; j < V; j += 16) {
+        const float v = LOAD16(x + j);
+        if (j + l < V) {
+            const float top = fmax(mx, v);
+            sum = sum * exp(mx - top) + exp(v - top);
+            mx  = top;
+        }
+    }
+    const float top = sub_group_reduce_max(mx);
+    sum = sub_group_reduce_add(sum * exp(mx - top));
+    const int   t = I(A)[target + r];
+    const float right = A[x + t];  // before the loop: dl may be the same memory as logits
+    if (grad) {
+        const float w = A[weight + r], k = w / sum;
+        for (int j = 0; j < V; j += 16)
+            store_lanes(A, g + j, k * exp(LOAD16(x + j) - top) - (j + l == t ? w : 0.0f), V - j);
+    }
+    if (l == 0) A[nll + r] = log(sum) + top - right;
 }
 
 // out[0] = number of nonzero entries. One 256-lane work-group.
