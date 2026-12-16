@@ -214,10 +214,12 @@ Workspace::Workspace(Device d) : device_(d) {
 Tensor Workspace::take(const Shape& s, DType t) {
     const std::size_t need = (static_cast<std::size_t>(s.numel()) * dtype_size(t) + 63) / 64 * 64;
     if (blocks_.empty() || used_ + need > blocks_.back()->bytes) {
-        // New block: at least 1 MiB, doubling. Earlier blocks stay alive for live views.
-        const std::size_t prev = blocks_.empty() ? 0 : blocks_.back()->bytes;
+        // New block: at least 1 MiB, doubling up to 64 MiB (a batch a little larger than the ones
+        // before must not need twice the memory). Earlier blocks stay alive for live views.
+        constexpr std::size_t kMiB = std::size_t{1} << 20;
+        const std::size_t     prev = blocks_.empty() ? 0 : blocks_.back()->bytes;
         blocks_.push_back(
-            Storage::allocate(std::max({need, prev * 2, std::size_t{1} << 20}), device_)
+            Storage::allocate(std::max({need, std::min(prev * 2, 64 * kMiB), kMiB}), device_)
         );
         used_ = 0;
     }
@@ -239,9 +241,9 @@ Tensor Workspace::zeros(const Shape& s, DType t) {
 }
 
 void Workspace::reset() {
-    if (blocks_.size() > 1) {  // settle into one block of the peak size
+    if (blocks_.size() > 1) {  // settle into one block: the peak and 1/8 spare for larger batches
         blocks_.clear();
-        blocks_.push_back(Storage::allocate(peak_, device_));
+        blocks_.push_back(Storage::allocate((peak_ + (peak_ / 8) + 63) / 64 * 64, device_));
     }
     used_ = 0;
     step_ = 0;
