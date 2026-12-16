@@ -406,9 +406,14 @@ int round_up(int n, int multiple) {
 // always have the same length (Runtime::Tile).
 struct HeadProducts {
     int B, T, H, dh;
-    int S     = round_up(T, 32);   // side of a table: ops::attention_probs_shape
-    int D     = round_up(dh, 16);  // length of the sums over dh
-    int W     = H * dh;
+    int S = round_up(T, 32);   // side of a table: ops::attention_probs_shape
+    int D = round_up(dh, 16);  // length of the sums over dh
+    int W = H * dh;
+    // Outputs with one column per head entry (o, dq, dk, dv) are written in 32-column tiles: with
+    // dh = 16 they go to a temporary of O = 32 columns per head, cut to dh after (padded_out). The
+    // tiles' extra columns read the next head's entries, and the cut drops what they make.
+    int O     = std::max(dh, 32);
+    int WO    = H * O;
     int first = 0, last = B;  // the batches the products and softmax below work on
 
     using Tiles = std::vector<Runtime::Tile>;
@@ -418,7 +423,17 @@ struct HeadProducts {
         Tensor        tail;  // its last batch followed by zeros, or undefined
     };
 
-    static bool fits(int T, int dh) { return T >= 32 && dh >= 32 && dh % 4 == 0; }
+    static bool fits(int T, int dh) { return T >= 32 && ((dh >= 32 && dh % 4 == 0) || dh == 16); }
+    bool        padded_out() const { return O != dh; }
+    // where the outputs go: y itself, or a temporary of O columns per head
+    Tensor out(const Tensor& y) const { return padded_out() ? temp(std::int64_t{B} * T * WO) : y; }
+    void   cut(const Tensor& wide, const Tensor& y) const {
+        if (padded_out()) {
+            rt().run("resize", g(std::int64_t{B} * T) * 16, 16, f(wide), f(y), H, T, O, T, dh);
+        }
+    }
+    // inputs read as the second operand of the output tiles run past their head (by O - dh)
+    bool reads_past_heads() const { return padded_out(); }
 
     Source source(const Tensor& x, bool reads_past_end) const {
         if (!reads_past_end) {
@@ -438,6 +453,10 @@ struct HeadProducts {
     Off rows(const Tensor& x, int b, int h, int row, int col) const {  // x [B, T, W]
         const std::int64_t at = ((std::int64_t{b} * T + row) * W) + (h * dh) + col;
         return x.arena_offset() + static_cast<Off>(at * 4);
+    }
+    Off rows_out(const Tensor& y, int b, int h, int row, int col) const {  // y [B, T, WO]
+        const std::int64_t at = ((std::int64_t{b} * T + row) * WO) + (h * O) + col;
+        return y.arena_offset() + static_cast<Off>(at * 4);
     }
     Off rows(const Source& s, int b, int h, int row, int col) const {
         return s.tail.defined() && b == B - 1 ? rows(s.tail, 0, h, row, col)
@@ -490,34 +509,34 @@ struct HeadProducts {
         }));
     }
     // y = table x: row i sums over j up to the end of its block
-    void apply(const Tensor& t, const Source& x, const Tensor& y) const {
-        rt().gemm_tiles(tiles(dh, [&](Tiles& list, int b, int h, int row, int col, bool end) {
+    void apply(const Tensor& t, const Source& x, const Tensor& y) const {  // y [B, T, WO]
+        rt().gemm_tiles(tiles(O, [&](Tiles& list, int b, int h, int row, int col, bool end) {
             list.push_back(
                 {table(t, b, h, row, 0),
                  S,
                  rows(x, b, h, 0, col),
                  W,
-                 rows(y, b, h, row, col),
-                 W,
+                 rows_out(y, b, h, row, col),
+                 WO,
                  end ? round_up(T, 16) : (row | 31) + 1}
             );
         }));
     }
     // y = table^T x: row j sums over i from the start of its block
-    void apply_transposed(const Tensor& t, const Source& x, const Tensor& y) const {
+    void apply_transposed(const Tensor& t, const Source& x, const Tensor& y) const {  // [B, T, WO]
         // Column T - 32 of the table is only aligned if T is a multiple of 4. Otherwise the last
         // block starts at S - 32, and as its rows end beyond T they are computed aside.
         const bool   aside = T % 4 != 0;
-        const Tensor ends  = aside ? temp(std::int64_t{B} * 32 * W) : Tensor{};
-        rt().gemmt_tiles(tiles(dh, [&](Tiles& list, int b, int h, int row, int col, bool end) {
+        const Tensor ends  = aside ? temp(std::int64_t{B} * 32 * WO) : Tensor{};
+        rt().gemmt_tiles(tiles(O, [&](Tiles& list, int b, int h, int row, int col, bool end) {
             int from = row / 32 * 32;
-            Off to   = rows(y, b, h, row, col);
+            Off to   = rows_out(y, b, h, row, col);
             if (end) {
                 const int second = row - (T - 32);  // 0 or 16
                 from             = aside ? S - 32 : T - 32;
                 row              = from + second;
                 if (aside) {
-                    const std::int64_t at = ((std::int64_t{b} * 32 + second) * W) + (h * dh) + col;
+                    const std::int64_t at = ((std::int64_t{b} * 32 + second) * WO) + (h * O) + col;
                     to                    = ends.arena_offset() + static_cast<Off>(at * 4);
                 }
             }
@@ -527,7 +546,7 @@ struct HeadProducts {
                  rows(x, b, h, from, col),
                  W,
                  to,
-                 W,
+                 WO,
                  round_up(T, 4) - from}
             );
         }));
@@ -535,14 +554,14 @@ struct HeadProducts {
             const int from = S - 32;
             rt().run2(
                 "put_last_rows",
-                g(round_up(W, 16)),
+                g(round_up(WO, 16)),
                 g((last - first) * (T - from)),
                 16,
                 1,
-                f(ends) + static_cast<std::uint32_t>(first * 32 * W),
-                f(y) + static_cast<std::uint32_t>(std::int64_t{first} * T * W),
+                f(ends) + static_cast<std::uint32_t>(first * 32 * WO),
+                f(y) + static_cast<std::uint32_t>(std::int64_t{first} * T * WO),
                 T,
-                W,
+                WO,
                 from
             );
         }
@@ -705,13 +724,16 @@ void attention_fwd(
         return;
     }
     const HeadProducts p{B, T, H, dh};
-    const auto         xq = p.source(q, dh % 16 != 0), xv = p.source(v, T % 16 != 0);
-    const Tensor       kt = p.transposed(k);
+    const auto         xq   = p.source(q, dh % 16 != 0);
+    const auto         xv   = p.source(v, T % 16 != 0 || p.reads_past_heads());
+    const Tensor       kt   = p.transposed(k);
+    const Tensor       wide = p.out(o);
     p.in_groups([&](const HeadProducts& group) {
         group.outer(xq, kt, probs);
         group.softmax(probs, tau);
-        group.apply(probs, xv, o);
+        group.apply(probs, xv, wide);
     });
+    p.cut(wide, o);
     done();
 }
 
@@ -892,18 +914,24 @@ void attention_bwd(
         return;
     }
     const HeadProducts p{B, T, H, dh};
-    const Tensor       ds  = temp(std::int64_t{B} * H * p.S * p.S);
-    const Tensor       dtp = temp(std::int64_t{B} * H * p.S);
-    const auto         xq = p.source(q, T % 4 != 0), xk = p.source(k, T % 16 != 0);
-    const auto         xo = p.source(d_o, T % 4 != 0 || dh % 16 != 0);
-    const Tensor       vt = p.transposed(v);
+    const Tensor       ds   = temp(std::int64_t{B} * H * p.S * p.S);
+    const Tensor       dtp  = temp(std::int64_t{B} * H * p.S);
+    const bool         past = p.reads_past_heads();
+    const auto         xq   = p.source(q, T % 4 != 0 || past);
+    const auto         xk   = p.source(k, T % 16 != 0 || past);
+    const auto         xo   = p.source(d_o, T % 4 != 0 || dh % 16 != 0 || past);
+    const Tensor       vt   = p.transposed(v);
+    const Tensor       wq = p.out(dq), wk = p.out(dk), wv = p.out(dv);
     p.in_groups([&](const HeadProducts& group) {
         group.outer(xo, vt, ds);
         group.softmax_bwd(probs, ds, tau, dtp);
-        group.apply(ds, xk, dq);
-        group.apply_transposed(ds, xq, dk);
-        group.apply_transposed(probs, xo, dv);
+        group.apply(ds, xk, wq);
+        group.apply_transposed(ds, xq, wk);
+        group.apply_transposed(probs, xo, wv);
     });
+    p.cut(wq, dq);
+    p.cut(wk, dk);
+    p.cut(wv, dv);
     rt().run("attn_dtau", g(H) * 256, 256, f(dtp), f(dtau), B, H, p.S);
     done();
 }

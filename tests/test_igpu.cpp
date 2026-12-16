@@ -271,7 +271,13 @@ void ops_match() {
           {2, 100, 2, 100},
           {2, 128, 4, 32},
           {3, 250, 2, 36},
-          {7, 254, 7, 32}}) {
+          {7, 254, 7, 32},
+          // heads of 16: unpadded inputs, 32-column output tiles cut back (rows not a multiple
+          // of 4 take the aside path; one head reads past the row end)
+          {3, 96, 8, 16},
+          {2, 45, 3, 16},
+          {2, 33, 1, 16},
+          {1, 70, 2, 16}}) {
         const Shape       x{a.B, a.T, a.H * a.dh};
         const std::string name =
             "attention fwd + bwd, T " + std::to_string(a.T) + " head " + std::to_string(a.dh);
