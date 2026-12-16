@@ -198,25 +198,6 @@ kernel void softplus_bwd(global float* A, uint u, uint dy, uint du, int n) {
     if (i < n) A[du + i] = A[dy + i] / (1.0f + exp(-A[u + i]));
 }
 
-kernel void normalize_fwd(global float* A, uint x, uint y, uint inv, int m, int n) {
-    const int r = get_global_id(0);
-    if (r >= m) return;
-    float ss = 0.0f;
-    for (int j = 0; j < n; ++j) ss = mad(A[x + r * n + j], A[x + r * n + j], ss);
-    const float iv = rsqrt(ss + 1e-12f);
-    A[inv + r] = iv;
-    for (int j = 0; j < n; ++j) A[y + r * n + j] = A[x + r * n + j] * iv;
-}
-
-kernel void normalize_bwd(global float* A, uint y, uint inv, uint dy, uint dx, int m, int n) {
-    const int r = get_global_id(0);
-    if (r >= m) return;
-    float yd = 0.0f;
-    for (int j = 0; j < n; ++j) yd = mad(A[y + r * n + j], A[dy + r * n + j], yd);
-    const float iv = A[inv + r];
-    for (int j = 0; j < n; ++j) A[dx + r * n + j] = (A[dy + r * n + j] - A[y + r * n + j] * yd) * iv;
-}
-
 // ---- nGPT ------------------------------------------------------------------------------------
 
 // One work-item per (row, group).
@@ -308,6 +289,30 @@ kernel void sincos_bwd(global float* A, uint z, uint t, uint kappa, uint y, uint
         A[dt + r * groups + g] = dtg;
         A[dk + r * groups + g] = k;
     }
+}
+
+// Every row to unit L2 norm: one 32-lane work-group per row, lanes stride over the columns.
+// Launch with global = m * 32, local = 32.
+kernel void normalize_fwd(global float* A, uint x, uint y, uint inv, int m, int n) {
+    local float red[SC_WG];
+    const int   r = get_group_id(0), l = get_local_id(0);
+    const uint  xr = x + r * n, yr = y + r * n;
+    float       ss = 0.0f;
+    for (int j = l; j < n; j += SC_WG) ss = mad(A[xr + j], A[xr + j], ss);
+    const float iv = rsqrt(wg_sum32(ss, red) + 1e-12f);
+    if (l == 0) A[inv + r] = iv;
+    for (int j = l; j < n; j += SC_WG) A[yr + j] = A[xr + j] * iv;
+}
+
+kernel void normalize_bwd(global float* A, uint y, uint inv, uint dy, uint dx, int m, int n) {
+    local float red[SC_WG];
+    const int   r = get_group_id(0), l = get_local_id(0);
+    const uint  yr = y + r * n, dyr = dy + r * n, dxr = dx + r * n;
+    float       yd = 0.0f;
+    for (int j = l; j < n; j += SC_WG) yd = mad(A[yr + j], A[dyr + j], yd);
+    yd = wg_sum32(yd, red);
+    const float iv = A[inv + r];
+    for (int j = l; j < n; j += SC_WG) A[dxr + j] = (A[dyr + j] - A[yr + j] * yd) * iv;
 }
 
 // Stream update: one 32-lane work-group per row. Launch with global = m * 32, local = 32.

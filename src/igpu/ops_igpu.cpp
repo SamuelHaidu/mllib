@@ -167,13 +167,13 @@ void col_dots(const Tensor& a, const Tensor& b, Tensor& out) {
 
 void normalize_rows_fwd(const Tensor& x, Tensor& y, Tensor& inv) {
     const int m = n32(x.shape().outer()), n = n32(x.shape().inner());
-    rt().run("normalize_fwd", g(m), kLocal, f(x), f(y), f(inv), m, n);
+    rt().run("normalize_fwd", g(std::int64_t{m} * 32), 32, f(x), f(y), f(inv), m, n);
     done();
 }
 
 void normalize_rows_bwd(const Tensor& y, const Tensor& inv, const Tensor& dy, Tensor& dx) {
     const int m = n32(y.shape().outer()), n = n32(y.shape().inner());
-    rt().run("normalize_bwd", g(m), kLocal, f(y), f(inv), f(dy), f(dx), m, n);
+    rt().run("normalize_bwd", g(std::int64_t{m} * 32), 32, f(y), f(inv), f(dy), f(dx), m, n);
     done();
 }
 
