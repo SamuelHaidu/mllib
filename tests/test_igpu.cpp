@@ -562,6 +562,15 @@ void ops_match() {
             return 0.0;
         }
     );
+    same(  // ids with more than one chunk of 64 rows (summed in parts), and d past one slab
+        "embedding bwd, many rows per id",
+        {ids({4, 100}, 3, 81), rnd({4, 100, 70}, 82), rnd({3, 70}, 83)},
+        {},
+        [](auto& in, auto&) {
+            o::embedding_bwd(in[0], in[1], in[2]);
+            return 0.0;
+        }
+    );
     same(
         "softmax_xent + accuracies",
         {rnd({3, 5, 9}, 33, -3, 3), ids({3, 5}, 9, 34), mask({3, 5}, 35)},

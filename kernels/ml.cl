@@ -1158,22 +1158,43 @@ kernel void embed_fwd(global float* A, uint ids, uint w, uint y, int n, int d, i
 }
 
 // dw[id] += the gradient rows of that id's tokens. The host groups the token positions by id
-// (ops_igpu.cpp): `order` lists them, group g = (id, first, count) at groups + 3 g. One SIMD16
-// thread per group and 64 columns, so no two threads write the same element.
-ROW_THREAD kernel void embed_bwd(global float* A, uint order, uint groups, uint dy, uint dw, int d) {
+// (ops_igpu.cpp): `order` lists them; chunk c = (id, first, count, slot) at chunks + 4 c covers at
+// most 64 of them. slot < 0: the id has one chunk, added into dw directly; else the chunk's sum
+// goes to row `slot` of part, and embed_bwd_sum adds an id's partial rows in order. One SIMD16
+// thread per (chunk, 64 columns), so no two threads write the same element.
+ROW_THREAD kernel void embed_bwd(global float* A, uint order, uint chunks, uint dy, uint dw, uint part, int d) {
     const int  slabs = (d + 63) / 64, l = get_sub_group_local_id();
     const int  at    = get_group_id(0), col = (at % slabs) * 64;
-    const uint g     = groups + 3 * (at / slabs);
-    const int  id = I(A)[g], first = I(A)[g + 1], count = I(A)[g + 2];
+    const uint c     = chunks + 4 * (at / slabs);
+    const int  id = I(A)[c], first = I(A)[c + 1], count = I(A)[c + 2], slot = I(A)[c + 3];
     float4 s = 0.0f;
     for (int r = first; r < first + count; ++r) {
         const uint row = dy + I(A)[order + r] * d + col;  // may read up to 63 floats past the row
         s += as_float4(intel_sub_group_block_read4((global const uint*)(A + row)));
     }
     const float v[4] = {s.s0, s.s1, s.s2, s.s3};
-    for (int c = 0; c < 4; ++c) {
-        const int j = col + 16 * c + l;
-        if (j < d) A[dw + id * d + j] += v[c];
+    for (int k = 0; k < 4; ++k) {
+        const int j = col + 16 * k + l;
+        if (j < d) {
+            if (slot < 0) A[dw + id * d + j] += v[k];
+            else A[part + slot * d + j] = v[k];
+        }
+    }
+}
+
+// dw[id] += the partial rows first .. first + count - 1 of an id with several chunks; group
+// g = (id, first, count) at sums + 3 g. One SIMD16 thread per (group, 64 columns).
+ROW_THREAD kernel void embed_bwd_sum(global float* A, uint sums, uint part, uint dw, int d) {
+    const int  slabs = (d + 63) / 64, l = get_sub_group_local_id();
+    const int  at    = get_group_id(0), col = (at % slabs) * 64;
+    const uint g     = sums + 3 * (at / slabs);
+    const int  id = I(A)[g], first = I(A)[g + 1], count = I(A)[g + 2];
+    for (int k = 0; k < 4; ++k) {
+        const int j = col + 16 * k + l;
+        if (j >= d) continue;
+        float s = 0.0f;
+        for (int p = first; p < first + count; ++p) s += A[part + p * d + j];
+        A[dw + id * d + j] += s;
     }
 }
 

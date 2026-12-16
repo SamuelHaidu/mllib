@@ -1676,8 +1676,11 @@ void embedding_fwd(const Tensor& ids, const Tensor& w, Tensor& y, int n, int d, 
 void embedding_bwd(const Tensor& ids, const Tensor& dy, Tensor& dw, int n, int d, int vocab) {
     // Group the token positions by id with a counting sort on the host. Memory is shared, so the
     // GPU reads the result in place; the sort takes microseconds, less than launching one on the
-    // GPU.
-    const std::int32_t*       id = ids.i32();  // waits for the queue
+    // GPU. An id with many tokens (padding) is split into chunks of at most kChunk rows, summed in
+    // parallel into partial rows, then added up in a fixed order: one thread looping over all
+    // its rows would take the whole step.
+    constexpr int             kChunk = 64;
+    const std::int32_t*       id     = ids.i32();  // waits for the queue
     std::vector<std::int32_t> start(static_cast<std::size_t>(vocab) + 1, 0);
     const auto                valid = [&](int r) {
         return id[r] >= 0 && id[r] < vocab;
@@ -1687,18 +1690,33 @@ void embedding_bwd(const Tensor& ids, const Tensor& dy, Tensor& dw, int n, int d
             ++start[static_cast<std::size_t>(id[r]) + 1];
         }
     }
-    Tensor        table  = temp(std::int64_t{n} + (3 * std::int64_t{std::min(n, vocab)}));
-    std::int32_t* order  = reinterpret_cast<std::int32_t*>(table.raw());
-    std::int32_t* group  = order + n;  // (id, first, count) of every id that occurs
-    int           groups = 0;
+    int chunks = 0, slots = 0, sums = 0;
+    for (int v = 0; v < vocab; ++v) {
+        const int k = (start[static_cast<std::size_t>(v) + 1] + kChunk - 1) / kChunk;
+        chunks += k;
+        slots += k > 1 ? k : 0;
+        sums += k > 1 ? 1 : 0;
+    }
+    Tensor table = temp(std::int64_t{n} + (4 * std::int64_t{chunks}) + (3 * std::int64_t{sums}));
+    std::int32_t* order = reinterpret_cast<std::int32_t*>(table.raw());
+    std::int32_t* chunk = order + n;             // (id, first, count, slot) per chunk
+    std::int32_t* sum   = chunk + (4 * chunks);  // (id, first slot, slots) per split id
+    int           c = 0, slot = 0, s = 0;
     for (int v = 0; v < vocab; ++v) {
         const std::int32_t count = start[static_cast<std::size_t>(v) + 1];
         const std::int32_t first = start[static_cast<std::size_t>(v)];
-        if (count > 0) {
-            group[(3 * groups) + 0] = v;
-            group[(3 * groups) + 1] = first;
-            group[(3 * groups) + 2] = count;
-            ++groups;
+        const int          k     = (count + kChunk - 1) / kChunk;
+        if (k > 1) {
+            sum[(3 * s) + 0] = v;
+            sum[(3 * s) + 1] = slot;
+            sum[(3 * s) + 2] = k;
+            ++s;
+        }
+        for (int i = 0; i < k; ++i, ++c) {
+            chunk[(4 * c) + 0] = v;
+            chunk[(4 * c) + 1] = first + (i * kChunk);
+            chunk[(4 * c) + 2] = std::min(kChunk, count - (i * kChunk));
+            chunk[(4 * c) + 3] = k > 1 ? slot++ : -1;
         }
         start[static_cast<std::size_t>(v) + 1] += first;
     }
@@ -1707,19 +1725,34 @@ void embedding_bwd(const Tensor& ids, const Tensor& dy, Tensor& dw, int n, int d
             order[start[static_cast<std::size_t>(id[r])]++] = r;
         }
     }
-    if (groups > 0) {
-        const std::size_t threads  = static_cast<std::size_t>(groups) * g((d + 63) / 64);
-        const auto        order_at = f(table);
+    if (chunks > 0) {
+        const auto slabs    = static_cast<std::size_t>((d + 63) / 64);
+        const auto order_at = f(table);
+        const auto chunk_at = order_at + static_cast<std::uint32_t>(n);
+        const auto sum_at   = chunk_at + static_cast<std::uint32_t>(4 * chunks);
+        Tensor     part     = temp(std::max<std::int64_t>(1, std::int64_t{slots} * d));
         rt().run(
             "embed_bwd",
-            threads * 16,
+            static_cast<std::size_t>(chunks) * slabs * 16,
             16,
             order_at,
-            order_at + static_cast<std::uint32_t>(n),
+            chunk_at,
             f(dy),
             f(dw),
+            f(part),
             d
         );
+        if (sums > 0) {
+            rt().run(
+                "embed_bwd_sum",
+                static_cast<std::size_t>(sums) * slabs * 16,
+                16,
+                sum_at,
+                f(part),
+                f(dw),
+                d
+            );
+        }
     }
     done();
 }
