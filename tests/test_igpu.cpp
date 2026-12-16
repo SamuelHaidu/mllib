@@ -575,6 +575,15 @@ void ops_match() {
             return 0.0;
         }
     );
+    same(  // in place, as SwiGLU::backward does it
+        "swiglu bwd in place",
+        {rnd({3, 5, 12}, 92), rnd({3, 5, 6}, 93)},
+        {},
+        [](auto& in, auto&) {
+            o::swiglu_bwd(in[0], in[1], in[0]);
+            return 0.0;
+        }
+    );
     same(
         "lru fwd + bwd",
         {rnd({3, 9, 8}, 76), rnd({8}, 77, -5, 0), rnd({3, 8}, 78), rnd({3, 9, 8}, 79), rnd({8}, 80)

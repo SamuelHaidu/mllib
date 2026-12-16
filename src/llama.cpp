@@ -36,29 +36,30 @@ void LlamaBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
     ML_PROF_SCOPE(path().c_str(), "forward");
     const Shape& s = x.shape();
     ML_CHECK(s.rank() == 3 && s[2] == d_, "LlamaBlock: expected [B, T, d], got " + s.str());
-    const Tensor n  = (*norm1_)(x, ctx);
-    const Tensor qp = (*q_)(n, ctx);
-    const Tensor kp = (*k_)(n, ctx);
-    const Tensor v  = (*v_)(n, ctx);
-    Tensor       q  = ctx.ws->take(s);
-    Tensor       k  = ctx.ws->take(s);
-    ops::rope_fwd(qp, q, o_.heads, o_.rope_theta);
-    ops::rope_fwd(kp, k, o_.heads, o_.rope_theta);
+    const Tensor n = (*norm1_)(x, ctx);
+    Tensor       q = (*q_)(n, ctx);
+    Tensor       k = (*k_)(n, ctx);
+    const Tensor v = (*v_)(n, ctx);
+    ops::rope_fwd(q, q, o_.heads, o_.rope_theta);  // in place: one thread reads and writes a pair
+    ops::rope_fwd(k, k, o_.heads, o_.rope_theta);
     const int window =
         o_.window >= s[1] ? 0 : o_.window;  // covers everything: full attention is faster
     Tensor probs = ctx.ws->take(ops::attention_probs_shape(s, o_.heads, window));
     Tensor att   = ctx.ws->take(s);
     ops::attention_fwd(q, k, v, scale_->value, att, probs, window);
-    const Tensor m = (*o_proj_)(att, ctx);
+    Tensor m = (*o_proj_)(att, ctx);
     if (ffn_ == nullptr) {
         ops::copy(m, y);
         ops::axpy(x, y);  // y = x + attention
     } else {
-        Tensor x1 = ctx.ws->take(s);
-        ops::copy(m, x1);
+        Tensor x1 = m;     // nothing else reads the projection: the residual sum goes over it
         ops::axpy(x, x1);  // x1 = x + attention
-        Tensor f = (*ffn_)((*norm2_)(x1, ctx), ctx);
-        if (ctx.training && o_.ffn_dropout > 0) {
+        const Tensor n2 = (*norm2_)(x1, ctx);
+        if (!(ctx.training && o_.ffn_dropout > 0)) {
+            ffn_->forward(n2, y, ctx);  // straight into y: y = ffn + x1, no tensor of its own
+            ops::axpy(x1, y);
+        } else {
+            Tensor f = (*ffn_)(n2, ctx);
             if (!keep_mask_ || !mask_.defined() || mask_.shape() != f.shape()) {
                 Tensor      fresh = Tensor::empty(f.shape());
                 const float keep  = 1.0F - o_.ffn_dropout;
@@ -70,9 +71,9 @@ void LlamaBlock::forward(const Tensor& x, Tensor& y, Context& ctx) {
             Tensor dropped = ctx.ws->take(f.shape());
             ops::mul(f, mask_, dropped);
             f = dropped;
+            ops::copy(x1, y);
+            ops::axpy(f, y);  // y = x1 + ffn
         }
-        ops::copy(x1, y);
-        ops::axpy(f, y);  // y = x1 + ffn
     }
     if (ctx.training) {
         x_shape_ = s;
@@ -118,11 +119,13 @@ void LlamaBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     ML_CHECK(probs_.defined(), "LlamaBlock::backward without a training forward");
     const Shape& s = x_shape_;
     // feed-forward branch: dx1 = dy + norm2'(ffn'(dy))
+    // Each half rewinds the workspace: its temporaries are dead once its gradient is out.
     Tensor dx1 = dy;
     if (ffn_ != nullptr) {
-        dx1        = ctx.ws->take(s);
-        Tensor dn2 = ctx.ws->take(s);
-        Tensor df  = dy;
+        dx1                        = ctx.ws->take(s);
+        const Workspace::Mark half = ctx.ws->mark();
+        Tensor                dn2  = ctx.ws->take(s);
+        Tensor                df   = dy;
         if (o_.ffn_dropout > 0) {
             df = ctx.ws->take(s);
             ops::mul(dy, mask_, df);
@@ -130,9 +133,11 @@ void LlamaBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
         ffn_->backward(df, dn2, ctx);
         norm2_->backward(dn2, dx1, ctx);
         ops::axpy(dy, dx1);
+        ctx.ws->rewind(half);
     }
     // attention branch
-    Tensor datt = ctx.ws->take(s);
+    const Workspace::Mark half = ctx.ws->mark();
+    Tensor                datt = ctx.ws->take(s);
     o_proj_->backward(dx1, datt, ctx);
     Tensor dq = ctx.ws->take(s), dk = ctx.ws->take(s), dv = ctx.ws->take(s);
     // scale is frozen; its gradient is still kept (the optimizer skips it)
@@ -149,23 +154,24 @@ void LlamaBlock::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
         scale_->grad,
         o_.window >= s[1] ? 0 : o_.window
     );
-    Tensor dqp = ctx.ws->take(s), dkp = ctx.ws->take(s);
-    ops::rope_bwd(dq, dqp, o_.heads, o_.rope_theta);
-    ops::rope_bwd(dk, dkp, o_.heads, o_.rope_theta);
-    Tensor dn  = ctx.ws->take(s);
-    Tensor tmp = ctx.ws->take(s);
-    q_->backward(dqp, dn, ctx);
-    k_->backward(dkp, tmp, ctx);
+    ops::rope_bwd(dq, dq, o_.heads, o_.rope_theta);  // in place, as in forward
+    ops::rope_bwd(dk, dk, o_.heads, o_.rope_theta);
+    Tensor dn  = datt;  // datt and dq are done with: reused (in-order queue)
+    Tensor tmp = dq;
+    q_->backward(dq, dn, ctx);
+    k_->backward(dk, tmp, ctx);
     ops::axpy(tmp, dn);
     v_->backward(dv, tmp, ctx);
     ops::axpy(tmp, dn);
     if (!dx.defined()) {
         Tensor none;
         norm1_->backward(dn, none, ctx);
+        ctx.ws->rewind(half);
         return;
     }
     norm1_->backward(dn, dx, ctx);
     ops::axpy(dx1, dx);
+    ctx.ws->rewind(half);
 }
 
 }  // namespace ml

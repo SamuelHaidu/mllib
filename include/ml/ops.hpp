@@ -282,7 +282,7 @@ void scale_rows(const Tensor& x, const Tensor& g, Tensor& y, bool accumulate);
 void row_dots(const Tensor& a, const Tensor& b, Tensor& out);
 void gelu_fwd(const Tensor& x, Tensor& y);  // exact (erf) GELU
 void gelu_bwd(const Tensor& x, const Tensor& dy, Tensor& dx);
-void swiglu_bwd(const Tensor& z, const Tensor& dy, Tensor& dz);
+void swiglu_bwd(const Tensor& z, const Tensor& dy, Tensor& dz);  // dz may be z
 
 // Real diagonal LRU over x [B, T, d], decay per channel lambda = exp(-exp(nu)):
 //   h_t = lambda h_{t-1} + sqrt(1 - lambda^2) x_t, starting from h0 [B, d]; last = h_{T-1}.

@@ -1280,10 +1280,11 @@ void swiglu_bwd(const float* zz, const float* dy, float* dz, int m, int f) {
         const float* d  = dy + z(i) * z(f);
         float*       dg = dz + z(i) * z(2 * f);
         float*       du = dg + f;
-        for (int j = 0; j < f; ++j) {
-            const float sg = 1.0F / (1.0F + std::exp(-g[j]));
-            du[j]          = d[j] * g[j] * sg;
-            dg[j]          = d[j] * u[j] * sg * (1.0F + (g[j] * (1.0F - sg)));
+        for (int j = 0; j < f; ++j) {  // both read first: dz may be z
+            const float gj = g[j], uj = u[j];
+            const float sg = 1.0F / (1.0F + std::exp(-gj));
+            du[j]          = d[j] * gj * sg;
+            dg[j]          = d[j] * uj * sg * (1.0F + (gj * (1.0F - sg)));
         }
     }
 }

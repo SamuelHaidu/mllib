@@ -48,17 +48,18 @@ public:
     }
 
     ml::Logs train_step(const ml::Batch& b, ml::Context& ctx) override {
-        const ml::Tensor e       = (*embed_)(b.get("tokens"), ctx);
-        const ml::Tensor h       = (*blocks_)(e, ctx);
-        const ml::Tensor hn      = (*norm_)(h, ctx);
-        const ml::Tensor logits  = (*head_)(hn, ctx);
-        ml::Tensor       dlogits = ctx.ws->take(logits.shape());
-        ml::Logs         logs;
+        const ml::Tensor e      = (*embed_)(b.get("tokens"), ctx);
+        const ml::Tensor h      = (*blocks_)(e, ctx);
+        const ml::Tensor hn     = (*norm_)(h, ctx);
+        ml::Tensor       logits = (*head_)(hn, ctx);
+        ml::Tensor       dlogits =
+            logits;  // the gradient overwrites the logits: nothing reads them after
+        ml::Logs logs;
         logs.set("loss", ml::ops::softmax_xent(logits, b.get("target"), {}, dlogits));
 
         ml::Tensor dhn = ctx.ws->take(h.shape());
         ml::Tensor dh  = ctx.ws->take(h.shape());
-        ml::Tensor de  = ctx.ws->take(h.shape());
+        ml::Tensor de  = dhn;  // dhn is done with once norm_ has its gradient
         ml::Tensor none;
         head_->backward(dlogits, dhn, ctx);
         norm_->backward(dhn, dh, ctx);

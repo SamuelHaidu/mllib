@@ -257,11 +257,13 @@ void SwiGLU::forward(const Tensor& x, Tensor& y, Context& ctx) {
 void SwiGLU::backward(const Tensor& dy, Tensor& dx, Context& ctx) {
     ML_PROF_SCOPE(path().c_str(), "backward");
     ML_CHECK(z_.defined(), "SwiGLU::backward without a training forward");
-    Tensor da = ctx.ws->take(x_shape_.with_last(ff_));
+    const Workspace::Mark start = ctx.ws->mark();  // da and dz end here
+    Tensor                da    = ctx.ws->take(x_shape_.with_last(ff_));
     down_->backward(dy, da, ctx);
-    Tensor dz = ctx.ws->take(z_.shape());
+    Tensor dz = z_;  // in place: nothing reads z after this (one backward per forward)
     ops::swiglu_bwd(z_, da, dz);
     gate_up_->backward(dz, dx, ctx);
+    ctx.ws->rewind(start);
 }
 
 // ---- SphereSwiGLU ----------------------------------------------------------------------------
